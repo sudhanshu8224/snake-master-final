@@ -89,16 +89,12 @@ class ScreenCaptureService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun beginCapture() {
-        val metrics = DisplayMetrics()
-            private fun beginCapture() {
+        private fun beginCapture() {
         val metrics = DisplayMetrics()
         val windowManager = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
         @Suppress("DEPRECATION")
         windowManager.defaultDisplay.getRealMetrics(metrics)
 
-        @Suppress("DEPRECATION")
-        windowManager.defaultDisplay.getRealMetrics(metrics)
         val scale = minOf(1f, 1280f / maxOf(metrics.widthPixels, metrics.heightPixels))
         val width = (metrics.widthPixels * scale).toInt().coerceAtLeast(1)
         val height = (metrics.heightPixels * scale).toInt().coerceAtLeast(1)
