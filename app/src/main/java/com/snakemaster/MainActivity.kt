@@ -75,7 +75,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
 
         serverInput = EditText(this).apply {
             hint = "Server URL (https://your-domain)"
-            singleLine = true
+            isSingleLine = true
             textSize = 14f
             setTextColor(0xffffffff.toInt())
             setHintTextColor(0xff8a97b0.toInt())
