@@ -338,7 +338,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         updateShareButton()
     }
 
-    override fun onAdminStopSharing() {
+     fun onAdminStopSharing() {
         stopService(Intent(this, ScreenCaptureService::class.java))
         sharing = false
         updateShareButton()
