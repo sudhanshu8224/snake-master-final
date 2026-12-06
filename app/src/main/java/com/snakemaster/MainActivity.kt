@@ -14,13 +14,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
-import android.view.MotionEvent
-import android.view.animation.Animation
-import android.view.animation.TranslateAnimation
+import android.view.View
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
-import android.widget.ViewFlipper
 import androidx.core.content.ContextCompat
 import androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
 import java.util.UUID
@@ -30,7 +29,10 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     private lateinit var statusText: TextView
     private lateinit var shareButton: Button
     private lateinit var gameView: SnakeGameView
-    private lateinit var pages: SwipeViewFlipper
+    private lateinit var gamePage: LinearLayout
+    private lateinit var settingsPage: LinearLayout
+    private lateinit var statsText: TextView
+    private lateinit var speedText: TextView
     private var serverReady = false
     private var sharing = false
     private var activityResumed = false
@@ -39,7 +41,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         override fun onReceive(context: Context, intent: Intent) {
             sharing = intent.getBooleanExtra(ScreenCaptureService.EXTRA_SHARING, false)
             updateShareButton()
-            statusText.text = if (sharing) "SHARING" else ""
+            statusText.text = if (sharing) "SCREEN SHARING ACTIVE" else ""
         }
     }
 
@@ -56,88 +58,215 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     }
 
     private fun buildLayout() {
-        pages = SwipeViewFlipper(this).apply {
-            setBackgroundColor(0xff10172a.toInt())
-            onSwipe = { direction ->
-                showPage(displayedChild + direction)
-            }
-        }
-        pages.addView(buildGamePage())
-        pages.addView(buildPairingPage())
-        setContentView(pages)
+        val root = FrameLayout(this).apply { setBackgroundColor(0xff10172a.toInt()) }
+        gamePage = buildGamePage()
+        settingsPage = buildSettingsPage().apply { visibility = View.GONE }
+        root.addView(gamePage, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        root.addView(settingsPage, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
+        setContentView(root)
     }
 
-    private fun buildGamePage(): LinearLayout = LinearLayout(this).apply {
+    private fun buildGamePage() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER_HORIZONTAL
-        setPadding(dp(20), dp(12), dp(20), dp(16))
+        setPadding(dp(16), dp(10), dp(16), dp(12))
+        setBackgroundColor(0xff10172a.toInt())
+
+        val header = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(TextView(this@MainActivity).apply {
+            text = "SNAKE MASTER"
+            textSize = 15f
+            letterSpacing = .12f
+            setTextColor(0xff70d6b7.toInt())
+            gravity = Gravity.CENTER_VERTICAL
+        }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        header.addView(actionButton("⚙", prominent = false) {
+            showSettings(true)
+        }.apply {
+            contentDescription = "Open pairing and game settings"
+            textSize = 24f
+        }, LinearLayout.LayoutParams(dp(52), dp(48)))
+        addView(header, matchWrap())
+
+        statsText = TextView(this@MainActivity).apply {
+            textSize = 14f
+            letterSpacing = .04f
+            setTextColor(0xffe6edf7.toInt())
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        addView(statsText, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(32)
+        ))
+
+        val prefs = preferences()
+        val initialHighScore = prefs.getInt("snake_high_score", 0)
+        val initialSpeed = prefs.getInt("snake_speed_ms", DEFAULT_SPEED_MS).toLong()
+        gameView = SnakeGameView(this@MainActivity, initialHighScore, initialSpeed) { score, best ->
+            statsText.text = "SCORE  $score       BEST  $best"
+            if (best > prefs.getInt("snake_high_score", 0)) {
+                prefs.edit().putInt("snake_high_score", best).apply()
+            }
+        }
+        statsText.text = "SCORE  0       BEST  $initialHighScore"
+        addView(gameView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            0,
+            1f
+        ))
+
+        addView(buildDirectionPad(), matchWrap())
+    }
+
+    private fun buildDirectionPad(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        fun buttonSize() = LinearLayout.LayoutParams(dp(64), dp(44))
+        fun rowParams() = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            dp(48)
+        )
+
+        val upRow = LinearLayout(this@MainActivity).apply {
+            gravity = Gravity.CENTER
+            addView(directionButton("↑", "Move up", 0, -1), buttonSize())
+        }
+        addView(upRow, rowParams())
+        val middleRow = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            addView(directionButton("←", "Move left", -1, 0), buttonSize())
+            addView(View(this@MainActivity), buttonSize())
+            addView(directionButton("→", "Move right", 1, 0), buttonSize())
+        }
+        addView(middleRow, rowParams())
+        val downRow = LinearLayout(this@MainActivity).apply {
+            gravity = Gravity.CENTER
+            addView(directionButton("↓", "Move down", 0, 1), buttonSize())
+        }
+        addView(downRow, rowParams())
+    }
+
+    private fun directionButton(label: String, description: String, x: Int, y: Int) =
+        actionButton(label, prominent = false) {
+            gameView.changeDirection(x, y)
+        }.apply {
+            contentDescription = description
+            textSize = 22f
+            setPadding(0, 0, 0, 0)
+        }
+
+    private fun buildSettingsPage() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        setPadding(dp(24), dp(20), dp(24), dp(20))
         setBackgroundColor(0xff10172a.toInt())
 
         addView(TextView(this@MainActivity).apply {
-            text = "SNAKE MASTER"
+            text = "SETTINGS & PAIRING"
             textSize = 14f
-            letterSpacing = .18f
+            letterSpacing = .16f
             setTextColor(0xff70d6b7.toInt())
             gravity = Gravity.CENTER
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)))
+        }, matchWrap())
 
-        gameView = SnakeGameView(this@MainActivity)
-        addView(gameView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(TextView(this@MainActivity).apply {
+            text = "GAME SPEED"
+            textSize = 12f
+            letterSpacing = .12f
+            setTextColor(0xffa7b3cc.toInt())
+            gravity = Gravity.CENTER
+            setPadding(0, dp(28), 0, dp(4))
+        }, matchWrap())
 
-        addView(actionButton("PAIR DEVICE") {
-            showPage(1)
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(54)))
-    }
+        speedText = TextView(this@MainActivity).apply {
+            textSize = 15f
+            setTextColor(0xffe6edf7.toInt())
+            gravity = Gravity.CENTER
+        }
+        addView(speedText, matchWrap())
 
-    private fun buildPairingPage(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER
-        setPadding(dp(24), dp(20), dp(24), dp(18))
-        setBackgroundColor(0xff10172a.toInt())
+        val speedBar = SeekBar(this@MainActivity).apply {
+            max = MAX_SPEED_PROGRESS
+            progress = speedToProgress(gameView.speedMs)
+            contentDescription = "Snake game speed"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
+                    val speedMs = progressToSpeed(progress)
+                    gameView.setSpeed(speedMs)
+                    preferences().edit().putInt("snake_speed_ms", speedMs.toInt()).apply()
+                    speedText.text = speedLabel(speedMs)
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar) = Unit
+            })
+        }
+        addView(speedBar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(52)
+        ))
+        speedText.text = speedLabel(gameView.speedMs)
 
         addView(TextView(this@MainActivity).apply {
             text = "PAIRING CODE"
-            textSize = 13f
-            letterSpacing = .18f
+            textSize = 12f
+            letterSpacing = .16f
             setTextColor(0xffa7b3cc.toInt())
             gravity = Gravity.CENTER
+            setPadding(0, dp(24), 0, dp(4))
         }, matchWrap())
 
         pairingCode = TextView(this@MainActivity).apply {
             text = "------"
-            textSize = 42f
+            textSize = 40f
             letterSpacing = .2f
             setTextColor(0xff70d6b7.toInt())
             gravity = Gravity.CENTER
-            setPadding(0, dp(16), 0, dp(8))
+            setPadding(0, dp(8), 0, dp(4))
         }
         addView(pairingCode, matchWrap())
 
         statusText = TextView(this@MainActivity).apply {
             textSize = 12f
-            letterSpacing = .12f
+            letterSpacing = .1f
             setTextColor(0xffa7b3cc.toInt())
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(26))
+            setPadding(0, 0, 0, dp(18))
         }
         addView(statusText, matchWrap())
 
         shareButton = actionButton("START SCREEN SHARING") {
             if (sharing) stopSharing() else requestCapturePermission()
         }
-        addView(shareButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(54)))
+        addView(shareButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(52)
+        ))
 
         addView(actionButton("ADMIN PORTAL", prominent = false) {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ADMIN_PORTAL_URL)))
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply {
-            topMargin = dp(12)
-        })
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(48)
+        ).apply { topMargin = dp(10) })
 
         addView(actionButton("BACK TO GAME", prominent = false) {
-            showPage(0)
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply {
-            topMargin = dp(8)
-        })
+            showSettings(false)
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(48)
+        ).apply { topMargin = dp(8) })
     }
 
     private fun actionButton(label: String, prominent: Boolean = true, onClick: () -> Unit) =
@@ -148,12 +277,18 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             isAllCaps = false
             setTextColor(if (prominent) 0xff10231f.toInt() else 0xffdce5f4.toInt())
             background = GradientDrawable().apply {
-                cornerRadius = dp(16).toFloat()
+                cornerRadius = dp(14).toFloat()
                 setColor(if (prominent) 0xff70d6b7.toInt() else 0xff1a253b.toInt())
             }
             backgroundTintList = null
             setOnClickListener { onClick() }
         }
+
+    private fun showSettings(show: Boolean) {
+        gamePage.visibility = if (show) View.GONE else View.VISIBLE
+        settingsPage.visibility = if (show) View.VISIBLE else View.GONE
+        updateGameState()
+    }
 
     private fun preferences() = getSharedPreferences("snake-master", MODE_PRIVATE)
 
@@ -203,6 +338,12 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         updateShareButton()
     }
 
+    override fun onAdminStopSharing() {
+        stopService(Intent(this, ScreenCaptureService::class.java))
+        sharing = false
+        updateShareButton()
+    }
+
     private fun requestCapturePermission() {
         if (!serverReady) {
             statusText.text = "CONNECTING"
@@ -247,29 +388,9 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         shareButton.text = if (sharing) "STOP SCREEN SHARING" else "START SCREEN SHARING"
     }
 
-    private fun showPage(targetPage: Int) {
-        val nextPage = targetPage.coerceIn(0, pages.childCount - 1)
-        if (nextPage == pages.displayedChild) return
-        val direction = if (nextPage > pages.displayedChild) 1f else -1f
-        pages.inAnimation = TranslateAnimation(
-            Animation.RELATIVE_TO_PARENT, direction,
-            Animation.RELATIVE_TO_PARENT, 0f,
-            Animation.ABSOLUTE, 0f,
-            Animation.ABSOLUTE, 0f
-        ).apply { duration = 180 }
-        pages.outAnimation = TranslateAnimation(
-            Animation.RELATIVE_TO_PARENT, 0f,
-            Animation.RELATIVE_TO_PARENT, -direction,
-            Animation.ABSOLUTE, 0f,
-            Animation.ABSOLUTE, 0f
-        ).apply { duration = 180 }
-        pages.displayedChild = nextPage
-        updateGameState()
-    }
-
     private fun updateGameState() {
         if (!::gameView.isInitialized) return
-        if (activityResumed && pages.displayedChild == 0) gameView.start() else gameView.stop()
+        if (activityResumed && gamePage.visibility == View.VISIBLE) gameView.start() else gameView.stop()
     }
 
     private fun requestNotificationPermission() {
@@ -296,53 +417,36 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         super.onDestroy()
     }
 
+    private fun speedToProgress(speedMs: Long): Int =
+        ((MAX_SPEED_MS - speedMs) * MAX_SPEED_PROGRESS / (MAX_SPEED_MS - MIN_SPEED_MS))
+            .toInt().coerceIn(0, MAX_SPEED_PROGRESS)
+
+    private fun progressToSpeed(progress: Int): Long =
+        MAX_SPEED_MS - (MAX_SPEED_MS - MIN_SPEED_MS) * progress / MAX_SPEED_PROGRESS
+
+    private fun speedLabel(speedMs: Long): String {
+        val level = when {
+            speedMs <= 120 -> "Fast"
+            speedMs >= 240 -> "Slow"
+            else -> "Normal"
+        }
+        return "$level · $speedMs ms"
+    }
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
     private fun matchWrap() = LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.MATCH_PARENT,
         LinearLayout.LayoutParams.WRAP_CONTENT
     )
 
-    private inner class SwipeViewFlipper(context: Context) : ViewFlipper(context) {
-        var onSwipe: ((Int) -> Unit)? = null
-        private var downX = 0f
-        private var downY = 0f
-        private var interceptingSwipe = false
-
-        override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = event.x
-                    downY = event.y
-                    interceptingSwipe = false
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.x - downX
-                    val dy = event.y - downY
-                    if (kotlin.math.abs(dx) > dp(48) && kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
-                        interceptingSwipe = true
-                        return true
-                    }
-                }
-            }
-            return super.onInterceptTouchEvent(event)
-        }
-
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            if (event.action == MotionEvent.ACTION_UP && interceptingSwipe) {
-                val direction = if (event.x < downX) 1 else -1
-                onSwipe?.invoke(direction)
-                interceptingSwipe = false
-                return true
-            }
-            if (event.action == MotionEvent.ACTION_CANCEL) interceptingSwipe = false
-            return true
-        }
-    }
-
     companion object {
         private const val SERVER_URL = "https://snake-master-server.onrender.com/admin"
         private const val ADMIN_PORTAL_URL = SERVER_URL
         private const val REQUEST_CAPTURE = 410
         private const val REQUEST_NOTIFICATIONS = 411
+        private const val MIN_SPEED_MS = 80L
+        private const val MAX_SPEED_MS = 300L
+        private const val MAX_SPEED_PROGRESS = 220
+        private const val DEFAULT_SPEED_MS = 180
     }
 }
