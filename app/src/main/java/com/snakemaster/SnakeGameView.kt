@@ -10,7 +10,12 @@ import android.os.Handler
 import android.os.Looper
 import kotlin.random.Random
 
-class SnakeGameView(context: Context) : View(context) {
+class SnakeGameView(
+    context: Context,
+    initialHighScore: Int = 0,
+    initialSpeedMs: Long = DEFAULT_SPEED_MS,
+    private val onStatsChanged: (score: Int, highScore: Int) -> Unit = { _, _ -> }
+) : View(context) {
     private data class Cell(val x: Int, val y: Int)
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -22,15 +27,16 @@ class SnakeGameView(context: Context) : View(context) {
     private var nextDirection = direction
     private var food = Cell(14, 10)
     private var score = 0
+    private var highScore = initialHighScore.coerceAtLeast(0)
+    var speedMs: Long = initialSpeedMs.coerceIn(MIN_SPEED_MS, MAX_SPEED_MS)
+        private set
     private var gameOver = false
     private var running = false
-    private var downX = 0f
-    private var downY = 0f
     private val tick = object : Runnable {
         override fun run() {
             if (!gameOver) advance()
             invalidate()
-            if (running) handler.postDelayed(this, 150)
+            if (running) handler.postDelayed(this, speedMs)
         }
     }
 
@@ -41,7 +47,7 @@ class SnakeGameView(context: Context) : View(context) {
     fun start() {
         if (running) return
         running = true
-        handler.postDelayed(tick, 150)
+        handler.postDelayed(tick, speedMs)
     }
 
     fun stop() {
@@ -49,14 +55,25 @@ class SnakeGameView(context: Context) : View(context) {
         handler.removeCallbacks(tick)
     }
 
+    fun setSpeed(speedMs: Long) {
+        this.speedMs = speedMs.coerceIn(MIN_SPEED_MS, MAX_SPEED_MS)
+        if (running) {
+            handler.removeCallbacks(tick)
+            handler.postDelayed(tick, this.speedMs)
+        }
+    }
+
+    fun changeDirection(x: Int, y: Int) {
+        if (x != 0 && y != 0) return
+        if (x !in -1..1 || y !in -1..1 || (x == 0 && y == 0)) return
+        if (x != -nextDirection.x || y != -nextDirection.y) nextDirection = Cell(x, y)
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val cell = minOf(width.toFloat() / columns, height.toFloat() / rows)
         val left = (width - cell * columns) / 2f
         val top = (height - cell * rows) / 2f
-        paint.color = 0xffe6edf7.toInt()
-        paint.textSize = cell * .8f
-        canvas.drawText("Score: $score", left, top - cell * .4f, paint)
         paint.color = 0xffec6b75.toInt()
         canvas.drawCircle(left + (food.x + .5f) * cell, top + (food.y + .5f) * cell, cell * .34f, paint)
         snake.forEachIndexed { index, part ->
@@ -93,6 +110,8 @@ class SnakeGameView(context: Context) : View(context) {
         snake.add(0, next)
         if (next == food) {
             score += 1
+            if (score > highScore) highScore = score
+            onStatsChanged(score, highScore)
             placeFood()
         } else {
             snake.removeAt(snake.lastIndex)
@@ -107,20 +126,11 @@ class SnakeGameView(context: Context) : View(context) {
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.action) {
-            MotionEvent.ACTION_DOWN -> {
-                downX = event.x
-                downY = event.y
-                return true
-            }
+            MotionEvent.ACTION_DOWN -> return true
             MotionEvent.ACTION_UP -> {
-                val dx = event.x - downX
-                val dy = event.y - downY
-                if (gameOver && kotlin.math.abs(dx) < 20 && kotlin.math.abs(dy) < 20) {
+                if (gameOver) {
                     reset()
-                } else if (kotlin.math.abs(dx) > kotlin.math.abs(dy)) {
-                    if (dx > 0) turn(1, 0) else turn(-1, 0)
-                } else {
-                    if (dy > 0) turn(0, 1) else turn(0, -1)
+                    performClick()
                 }
                 return true
             }
@@ -128,8 +138,9 @@ class SnakeGameView(context: Context) : View(context) {
         return true
     }
 
-    private fun turn(x: Int, y: Int) {
-        if (x != -nextDirection.x || y != -nextDirection.y) nextDirection = Cell(x, y)
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
     }
 
     private fun reset() {
@@ -140,6 +151,13 @@ class SnakeGameView(context: Context) : View(context) {
         food = Cell(Random.nextInt(columns), Random.nextInt(rows))
         score = 0
         gameOver = false
+        onStatsChanged(score, highScore)
         invalidate()
+    }
+
+    companion object {
+        private const val MIN_SPEED_MS = 80L
+        private const val MAX_SPEED_MS = 300L
+        private const val DEFAULT_SPEED_MS = 180L
     }
 }
