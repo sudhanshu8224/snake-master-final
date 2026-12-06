@@ -155,14 +155,15 @@ class DeviceConnection private constructor(
             }
             val path = parsed.path.orEmpty()
             if ((parsed.scheme != "https" && parsed.scheme != "wss") || parsed.host.isNullOrBlank() ||
-                (path.isNotEmpty() && path != "/") ||
+                (path.isNotEmpty() && path != "/" && path != "/admin") ||
                 parsed.userInfo != null || parsed.query != null || parsed.fragment != null) {
-                throw IllegalArgumentException("Enter the HTTPS base URL of the server (no page path).")
+                throw IllegalArgumentException("Enter the HTTPS server address or its admin page.")
             }
             instance?.close()
+            val host = parsed.rawAuthority
             val wsUrl = when {
-                base.startsWith("https://") -> "wss://${base.removePrefix("https://")}/ws"
-                base.startsWith("wss://") -> "$base/ws"
+                parsed.scheme == "https" -> "wss://$host/ws"
+                parsed.scheme == "wss" -> "wss://$host/ws"
                 else -> throw IllegalArgumentException("Use an HTTPS or WSS server address.")
             }
             return DeviceConnection(wsUrl, deviceId, secret, deviceName, listener).also { instance = it }
