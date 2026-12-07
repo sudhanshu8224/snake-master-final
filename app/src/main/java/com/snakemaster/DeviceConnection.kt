@@ -25,6 +25,7 @@ class DeviceConnection private constructor(
         fun onPairingCode(code: String, expiresAt: Long)
         fun onViewerConnected()
         fun onAccessDenied()
+        fun onAdminStopSharing()
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -76,6 +77,7 @@ class DeviceConnection private constructor(
                             mainHandler.post { listener.onPairingCode(code, expiresAt) }
                         }
                         "viewer_connected" -> mainHandler.post { listener.onViewerConnected() }
+                        "admin_stop_sharing" -> mainHandler.post { listener.onAdminStopSharing() }
                     }
                 } catch (_: Exception) {
                     mainHandler.post { listener.onStatus("The server sent an invalid response") }
@@ -170,5 +172,11 @@ class DeviceConnection private constructor(
         }
 
         fun current(): DeviceConnection? = instance
+
+        @Synchronized
+        fun disconnect() {
+            instance?.close()
+            instance = null
+        }
     }
 }
