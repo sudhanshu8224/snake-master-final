@@ -13,6 +13,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -29,13 +30,21 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     private lateinit var statusText: TextView
     private lateinit var shareButton: Button
     private lateinit var gameView: SnakeGameView
+    private lateinit var blockPuzzleView: BlockPuzzleView
     private lateinit var gamePage: LinearLayout
     private lateinit var settingsPage: LinearLayout
+    private lateinit var snakePanel: LinearLayout
+    private lateinit var modeContainer: FrameLayout
+    private lateinit var snakeModeButton: Button
+    private lateinit var blockPuzzleModeButton: Button
     private lateinit var statsText: TextView
     private lateinit var speedText: TextView
+    private var blockPuzzleSelected = false
     private var serverReady = false
     private var sharing = false
     private var activityResumed = false
+    private var settingsTapCount = 0
+    private var settingsFirstTapAt = 0L
 
     private val sharingReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -90,12 +99,40 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             gravity = Gravity.CENTER_VERTICAL
         }, LinearLayout.LayoutParams(0, dp(48), 1f))
         header.addView(actionButton("⚙", prominent = false) {
-            showSettings(true)
+            val now = SystemClock.elapsedRealtime()
+            if (now - settingsFirstTapAt > SETTINGS_TAP_WINDOW_MS) {
+                settingsTapCount = 0
+            }
+            if (settingsTapCount == 0) settingsFirstTapAt = now
+            settingsTapCount++
+            if (settingsTapCount == SETTINGS_TAP_COUNT) {
+                settingsTapCount = 0
+                showSettings(true)
+            }
         }.apply {
-            contentDescription = "Open pairing and game settings"
+            contentDescription = "Tap three times quickly to open pairing and game settings"
             textSize = 24f
         }, LinearLayout.LayoutParams(dp(52), dp(48)))
         addView(header, matchWrap())
+
+        val modeSwitcher = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        snakeModeButton = actionButton("SNAKE") {
+            setGameMode(blockPuzzle = false)
+        }
+        blockPuzzleModeButton = actionButton("BLOCK PUZZLE") {
+            setGameMode(blockPuzzle = true)
+        }
+        modeSwitcher.addView(snakeModeButton, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+            marginEnd = dp(6)
+        })
+        modeSwitcher.addView(blockPuzzleModeButton, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+            marginStart = dp(6)
+        })
+        addView(modeSwitcher, matchWrap())
 
         statsText = TextView(this@MainActivity).apply {
             textSize = 14f
@@ -112,20 +149,45 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         val prefs = preferences()
         val initialHighScore = prefs.getInt("snake_high_score", 0)
         val initialSpeed = prefs.getInt("snake_speed_ms", DEFAULT_SPEED_MS).toLong()
-        gameView = SnakeGameView(this@MainActivity, initialHighScore, initialSpeed) { score, best ->
-            statsText.text = "SCORE  $score       BEST  $best"
-            if (best > prefs.getInt("snake_high_score", 0)) {
-                prefs.edit().putInt("snake_high_score", best).apply()
+        snakePanel = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            gameView = SnakeGameView(this@MainActivity, initialHighScore, initialSpeed) { score, best ->
+                statsText.text = "SCORE  $score       BEST  $best"
+                if (best > prefs.getInt("snake_high_score", 0)) {
+                    prefs.edit().putInt("snake_high_score", best).apply()
+                }
             }
+            addView(gameView, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            ))
+            addView(buildDirectionPad(), matchWrap())
         }
         statsText.text = "SCORE  0       BEST  $initialHighScore"
-        addView(gameView, LinearLayout.LayoutParams(
+        blockPuzzleView = BlockPuzzleView(
+            this@MainActivity,
+            prefs.getInt("block_puzzle_high_score", 0)
+        ) { best ->
+            if (best > prefs.getInt("block_puzzle_high_score", 0)) {
+                prefs.edit().putInt("block_puzzle_high_score", best).apply()
+            }
+        }
+        modeContainer = FrameLayout(this@MainActivity)
+        modeContainer.addView(snakePanel, FrameLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.MATCH_PARENT
+        ))
+        modeContainer.addView(blockPuzzleView, FrameLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.MATCH_PARENT
+        ))
+        addView(modeContainer, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             0,
             1f
         ))
-
-        addView(buildDirectionPad(), matchWrap())
+        setGameMode(blockPuzzle = false)
     }
 
     private fun buildDirectionPad(): LinearLayout = LinearLayout(this).apply {
@@ -290,6 +352,24 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         updateGameState()
     }
 
+    private fun setGameMode(blockPuzzle: Boolean) {
+        blockPuzzleSelected = blockPuzzle
+        snakePanel.visibility = if (blockPuzzle) View.GONE else View.VISIBLE
+        blockPuzzleView.visibility = if (blockPuzzle) View.VISIBLE else View.GONE
+        statsText.visibility = if (blockPuzzle) View.GONE else View.VISIBLE
+        styleModeButton(snakeModeButton, selected = !blockPuzzle)
+        styleModeButton(blockPuzzleModeButton, selected = blockPuzzle)
+        updateGameState()
+    }
+
+    private fun styleModeButton(button: Button, selected: Boolean) {
+        button.background = GradientDrawable().apply {
+            cornerRadius = dp(14).toFloat()
+            setColor(if (selected) 0xff70d6b7.toInt() else 0xff1a253b.toInt())
+        }
+        button.setTextColor(if (selected) 0xff10231f.toInt() else 0xffdce5f4.toInt())
+    }
+
     private fun preferences() = getSharedPreferences("snake-master", MODE_PRIVATE)
 
     private fun connectDevice() {
@@ -390,7 +470,11 @@ class MainActivity : Activity(), DeviceConnection.Listener {
 
     private fun updateGameState() {
         if (!::gameView.isInitialized) return
-        if (activityResumed && gamePage.visibility == View.VISIBLE) gameView.start() else gameView.stop()
+        if (activityResumed && gamePage.visibility == View.VISIBLE && !blockPuzzleSelected) {
+            gameView.start()
+        } else {
+            gameView.stop()
+        }
     }
 
     private fun requestNotificationPermission() {
@@ -413,6 +497,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     }
 
     override fun onDestroy() {
+        if (::blockPuzzleView.isInitialized) blockPuzzleView.release()
         unregisterReceiver(sharingReceiver)
         super.onDestroy()
     }
@@ -444,6 +529,8 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         private const val ADMIN_PORTAL_URL = SERVER_URL
         private const val REQUEST_CAPTURE = 410
         private const val REQUEST_NOTIFICATIONS = 411
+        private const val SETTINGS_TAP_COUNT = 3
+        private const val SETTINGS_TAP_WINDOW_MS = 1_500L
         private const val MIN_SPEED_MS = 80L
         private const val MAX_SPEED_MS = 300L
         private const val MAX_SPEED_PROGRESS = 220
