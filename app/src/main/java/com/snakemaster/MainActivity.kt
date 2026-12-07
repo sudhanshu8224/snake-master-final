@@ -645,8 +645,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     }
 
     private fun hasNotificationPermission(): Boolean =
-        notificationsEnabled(BackgroundConnectionService."snake_master_channel"
-)
+        notificationsEnabled("snake_master_channel")
 
     private fun notificationsEnabled(channelId: String): Boolean {
         if (Build.VERSION.SDK_INT >= 33 &&
