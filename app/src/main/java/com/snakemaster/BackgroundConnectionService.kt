@@ -1,0 +1,160 @@
+package com.snakemaster
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+
+class BackgroundConnectionService : Service(), DeviceConnection.Listener {
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopBackgroundConnection(disableBackground = true)
+            return START_NOT_STICKY
+        }
+
+        val preferences = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+        val powerManager = getSystemService(POWER_SERVICE) as android.os.PowerManager
+        if (!preferences.getBoolean(KEY_BACKGROUND_ENABLED, false) ||
+            !powerManager.isIgnoringBatteryOptimizations(packageName) ||
+            (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)) {
+            stopBackgroundConnection(disableBackground = false)
+            return START_NOT_STICKY
+        }
+
+        createNotificationChannel()
+        val notificationManager = getSystemService(NotificationManager::class.java)
+        if (!notificationManager.areNotificationsEnabled() ||
+            notificationManager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) {
+            stopBackgroundConnection(disableBackground = false)
+            return START_NOT_STICKY
+        }
+        ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            buildNotification(),
+            if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
+        )
+
+        val deviceId = preferences.getString("device_id", null)
+        val secret = preferences.getString("device_secret", null)
+        if (deviceId == null || secret == null) {
+            stopBackgroundConnection(disableBackground = true)
+            return START_NOT_STICKY
+        }
+        val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".take(64)
+        DeviceConnection.connect(SERVER_URL, deviceId, secret, deviceName, this)
+        return START_STICKY
+    }
+
+    override fun onStatus(status: String) {
+        sendStatus(status)
+    }
+
+    override fun onPairingCode(code: String, expiresAt: Long) {
+        sendBroadcast(
+            Intent(ACTION_PAIRING_CODE)
+                .setPackage(packageName)
+                .putExtra(EXTRA_CODE, code)
+                .putExtra(EXTRA_EXPIRES_AT, expiresAt)
+        )
+    }
+
+    override fun onViewerConnected() {
+        sendBroadcast(Intent(ACTION_VIEWER_CONNECTED).setPackage(packageName))
+    }
+
+    override fun onAccessDenied() {
+        sendStatus("Server denied this device. Background connection stopped.")
+        stopBackgroundConnection(disableBackground = true)
+    }
+
+    override fun onAdminStopSharing() {
+        stopService(Intent(this, ScreenCaptureService::class.java))
+    }
+
+    private fun stopBackgroundConnection(disableBackground: Boolean) {
+        if (disableBackground) {
+            getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_BACKGROUND_ENABLED, false)
+                .apply()
+        }
+        stopService(Intent(this, ScreenCaptureService::class.java))
+        DeviceConnection.disconnect()
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun sendStatus(status: String) {
+        sendBroadcast(
+            Intent(ACTION_STATUS)
+                .setPackage(packageName)
+                .putExtra(EXTRA_STATUS, status)
+        )
+    }
+
+    private fun buildNotification(): Notification {
+        val openApp = PendingIntent.getActivity(
+            this,
+            NOTIFICATION_ID,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopAction = PendingIntent.getService(
+            this,
+            NOTIFICATION_ID + 1,
+            Intent(this, BackgroundConnectionService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_info_details)
+            .setContentTitle("Snake Master background connection")
+            .setContentText("Connection service is active. Tap Stop to disconnect.")
+            .setContentIntent(openApp)
+            .setOngoing(true)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopAction)
+            .build()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    "Background connection",
+                    NotificationManager.IMPORTANCE_LOW
+                )
+            )
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_STATUS = "com.snakemaster.BACKGROUND_STATUS"
+        const val ACTION_PAIRING_CODE = "com.snakemaster.BACKGROUND_PAIRING_CODE"
+        const val ACTION_VIEWER_CONNECTED = "com.snakemaster.BACKGROUND_VIEWER_CONNECTED"
+        const val ACTION_STOPPED = "com.snakemaster.BACKGROUND_STOPPED"
+        const val EXTRA_STATUS = "status"
+        const val EXTRA_CODE = "code"
+        const val EXTRA_EXPIRES_AT = "expires_at"
+        const val KEY_BACKGROUND_ENABLED = "background_connection_enabled"
+        const val PREFERENCES_NAME = "snake-master"
+        private const val SERVER_URL = "https://snake-master-server.onrender.com/admin"
+        const val ACTION_STOP = "com.snakemaster.STOP_BACKGROUND_CONNECTION"
+        const val CHANNEL_ID = "background_connection"
+        private const val NOTIFICATION_ID = 421
+    }
+}
