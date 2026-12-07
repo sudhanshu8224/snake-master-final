@@ -100,6 +100,8 @@ class ScreenCaptureService : Service() {
 
     private fun beginCapture() {
         val metrics = DisplayMetrics()
+        val windowManager = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+
         @Suppress("DEPRECATION")
         windowManager.defaultDisplay.getRealMetrics(metrics)
         val scale = minOf(1f, 1280f / maxOf(metrics.widthPixels, metrics.heightPixels))
