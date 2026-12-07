@@ -2,6 +2,9 @@ package com.snakemaster
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -13,7 +16,9 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -43,14 +48,42 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     private var serverReady = false
     private var sharing = false
     private var activityResumed = false
+    private var connectionStarted = false
+    private var backgroundServiceRequested = false
+    private var reconnectAfterBackgroundStop = false
+    private var batterySettingsInProgress = false
+    private var captureConsentInProgress = false
     private var settingsTapCount = 0
     private var settingsFirstTapAt = 0L
 
     private val sharingReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            sharing = intent.getBooleanExtra(ScreenCaptureService.EXTRA_SHARING, false)
-            updateShareButton()
-            statusText.text = if (sharing) "SCREEN SHARING ACTIVE" else ""
+            when (intent.action) {
+                ScreenCaptureService.ACTION_SHARING_STATE -> {
+                    sharing = intent.getBooleanExtra(ScreenCaptureService.EXTRA_SHARING, false)
+                    updateShareButton()
+                    statusText.text = if (sharing) "SCREEN SHARING ACTIVE" else ""
+                }
+                BackgroundConnectionService.ACTION_STATUS ->
+                    onStatus(intent.getStringExtra(BackgroundConnectionService.EXTRA_STATUS).orEmpty())
+                BackgroundConnectionService.ACTION_PAIRING_CODE ->
+                    onPairingCode(
+                        intent.getStringExtra(BackgroundConnectionService.EXTRA_CODE).orEmpty(),
+                        intent.getLongExtra(BackgroundConnectionService.EXTRA_EXPIRES_AT, 0L)
+                    )
+                BackgroundConnectionService.ACTION_VIEWER_CONNECTED -> onViewerConnected()
+                BackgroundConnectionService.ACTION_STOPPED -> {
+                    backgroundServiceRequested = false
+                    connectionStarted = false
+                    serverReady = false
+                    pairingCode.text = "------"
+                    statusText.text = "DISCONNECTED"
+                    if (reconnectAfterBackgroundStop) {
+                        reconnectAfterBackgroundStop = false
+                        if (activityResumed) connectDevice(forceForeground = true)
+                    }
+                }
+            }
         }
     }
 
@@ -59,11 +92,18 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         window.statusBarColor = 0xff10231f.toInt()
         window.navigationBarColor = 0xff10172a.toInt()
         buildLayout()
-        val filter = IntentFilter(ScreenCaptureService.ACTION_SHARING_STATE)
+        val filter = IntentFilter().apply {
+            addAction(ScreenCaptureService.ACTION_SHARING_STATE)
+            addAction(BackgroundConnectionService.ACTION_STATUS)
+            addAction(BackgroundConnectionService.ACTION_PAIRING_CODE)
+            addAction(BackgroundConnectionService.ACTION_VIEWER_CONNECTED)
+            addAction(BackgroundConnectionService.ACTION_STOPPED)
+        }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(sharingReceiver, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(sharingReceiver, filter)
         connectDevice()
         requestNotificationPermission()
+        if (hasNotificationPermission()) maybePromptForBatteryExemption()
     }
 
     private fun buildLayout() {
@@ -372,7 +412,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
 
     private fun preferences() = getSharedPreferences("snake-master", MODE_PRIVATE)
 
-    private fun connectDevice() {
+    private fun connectDevice(forceForeground: Boolean = false) {
         serverReady = false
         pairingCode.text = "------"
         val prefs = preferences()
@@ -386,7 +426,15 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             generated
         }
         val name = "${Build.MANUFACTURER} ${Build.MODEL}".take(64)
+        if (!forceForeground && canKeepBackgroundConnection()) {
+            backgroundServiceRequested = startBackgroundConnectionService()
+            if (backgroundServiceRequested) {
+                connectionStarted = true
+                return
+            }
+        }
         DeviceConnection.connect(SERVER_URL, deviceId, secret, name, this)
+        connectionStarted = true
     }
 
     override fun onStatus(status: String) {
@@ -418,13 +466,18 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         updateShareButton()
     }
 
-     fun onAdminStopSharing() {
+    override fun onAdminStopSharing() {
         stopService(Intent(this, ScreenCaptureService::class.java))
         sharing = false
         updateShareButton()
     }
 
     private fun requestCapturePermission() {
+        if (!notificationsEnabled(ScreenCaptureService.NOTIFICATION_CHANNEL_ID)) {
+            statusText.text = "ENABLE SCREEN-SHARING NOTIFICATIONS IN SETTINGS"
+            requestNotificationPermission()
+            return
+        }
         if (!serverReady) {
             statusText.text = "CONNECTING"
             return
@@ -435,6 +488,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         } else {
             manager.createScreenCaptureIntent()
         }
+        captureConsentInProgress = true
         @Suppress("DEPRECATION")
         startActivityForResult(captureIntent, REQUEST_CAPTURE)
     }
@@ -442,7 +496,13 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     @Deprecated("Android delivers the MediaProjection consent result through this callback.")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_BATTERY_EXEMPTION) {
+            batterySettingsInProgress = false
+            applyBatteryExemptionResult()
+            return
+        }
         if (requestCode != REQUEST_CAPTURE) return
+        captureConsentInProgress = false
         if (resultCode != RESULT_OK || data == null) {
             statusText.text = "NOT SHARING"
             return
@@ -484,16 +544,190 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_NOTIFICATIONS) return
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            maybePromptForBatteryExemption()
+            if (canKeepBackgroundConnection() && !backgroundServiceRequested) {
+                backgroundServiceRequested = startBackgroundConnectionService()
+                if (backgroundServiceRequested) connectionStarted = true
+            }
+        } else {
+            maybePromptForBatteryExemption()
+            if (backgroundServiceRequested) {
+                preferences().edit()
+                    .putBoolean(BackgroundConnectionService.KEY_BACKGROUND_ENABLED, false)
+                    .apply()
+                reconnectAfterBackgroundStop = true
+                startService(
+                    Intent(this, BackgroundConnectionService::class.java)
+                        .setAction(BackgroundConnectionService.ACTION_STOP)
+                )
+                backgroundServiceRequested = false
+                DeviceConnection.disconnect()
+                connectionStarted = false
+            }
+        }
+    }
+
+    private fun maybePromptForBatteryExemption() {
+        val prefs = preferences()
+        if (prefs.getBoolean(KEY_BATTERY_PROMPT_SHOWN, false)) return
+        prefs.edit().putBoolean(KEY_BATTERY_PROMPT_SHOWN, true).apply()
+
+        if (isIgnoringBatteryOptimizations()) {
+            prefs.edit().putBoolean(BackgroundConnectionService.KEY_BACKGROUND_ENABLED, true).apply()
+            backgroundServiceRequested = startBackgroundConnectionService()
+            if (backgroundServiceRequested) {
+                connectionStarted = true
+            } else {
+                connectDevice(forceForeground = true)
+            }
+            return
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Allow background connection?")
+            .setMessage(
+                "Snake Master can keep its server connection active when minimized. " +
+                    "This requires battery-optimization permission and an ongoing notification. " +
+                    "Screen sharing still requires separate approval."
+            )
+            .setPositiveButton("Allow") { _, _ -> requestBatteryExemption() }
+            .setNegativeButton("No Thanks") { _, _ ->
+                prefs.edit().putBoolean(BackgroundConnectionService.KEY_BACKGROUND_ENABLED, false).apply()
+                statusText.text = "BACKGROUND CONNECTION OFF"
+            }
+            .setCancelable(false)
+            .show()
+    }
+
+    private fun requestBatteryExemption() {
+        batterySettingsInProgress = true
+        val request = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:$packageName")
+        )
+        @Suppress("DEPRECATION")
+        try {
+            startActivityForResult(request, REQUEST_BATTERY_EXEMPTION)
+        } catch (_: ActivityNotFoundException) {
+            batterySettingsInProgress = false
+            statusText.text = "BATTERY PERMISSION SETTINGS UNAVAILABLE"
+        }
+    }
+
+    private fun applyBatteryExemptionResult() {
+        val enabled = isIgnoringBatteryOptimizations()
+        preferences().edit()
+            .putBoolean(BackgroundConnectionService.KEY_BACKGROUND_ENABLED, enabled)
+            .apply()
+        if (enabled && startBackgroundConnectionService()) {
+            backgroundServiceRequested = true
+            connectionStarted = true
+        } else if (enabled) {
+            backgroundServiceRequested = false
+            connectDevice(forceForeground = true)
+        } else {
+            backgroundServiceRequested = false
+            statusText.text = "BACKGROUND CONNECTION OFF"
+        }
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+        return powerManager.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    private fun hasNotificationPermission(): Boolean =
+        notificationsEnabled(BackgroundConnectionService.NOTIFICATION_CHANNEL_ID)
+
+    private fun notificationsEnabled(channelId: String): Boolean {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            return false
+        }
+        val manager = getSystemService(NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled()) return false
+        return Build.VERSION.SDK_INT < 26 ||
+            manager.getNotificationChannel(channelId)?.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    private fun canKeepBackgroundConnection(): Boolean =
+        preferences().getBoolean(BackgroundConnectionService.KEY_BACKGROUND_ENABLED, false) &&
+            isIgnoringBatteryOptimizations() && hasNotificationPermission()
+
+    private fun startBackgroundConnectionService(): Boolean {
+        if (!canKeepBackgroundConnection()) {
+            statusText.text = "ALLOW NOTIFICATIONS AND BATTERY ACCESS FOR BACKGROUND MODE"
+            return false
+        }
+        ContextCompat.startForegroundService(
+            this,
+            Intent(this, BackgroundConnectionService::class.java)
+        )
+        return true
+    }
+
     override fun onResume() {
         super.onResume()
         activityResumed = true
         updateGameState()
+        if (canKeepBackgroundConnection()) {
+            if (!backgroundServiceRequested) {
+                backgroundServiceRequested = startBackgroundConnectionService()
+            }
+            if (backgroundServiceRequested) connectionStarted = true
+            if (!connectionStarted) connectDevice(forceForeground = true)
+        } else {
+            val backgroundWasEnabled =
+                preferences().getBoolean(BackgroundConnectionService.KEY_BACKGROUND_ENABLED, false)
+            val batteryPermissionRevoked =
+                backgroundWasEnabled && !isIgnoringBatteryOptimizations()
+            val activeServiceCannotNotify =
+                backgroundServiceRequested && !hasNotificationPermission()
+            if (batteryPermissionRevoked || activeServiceCannotNotify) {
+                preferences().edit()
+                    .putBoolean(BackgroundConnectionService.KEY_BACKGROUND_ENABLED, false)
+                    .apply()
+                reconnectAfterBackgroundStop = true
+                startService(
+                    Intent(this, BackgroundConnectionService::class.java)
+                        .setAction(BackgroundConnectionService.ACTION_STOP)
+                )
+                backgroundServiceRequested = false
+                DeviceConnection.disconnect()
+                connectionStarted = false
+            }
+            if (!connectionStarted && !reconnectAfterBackgroundStop) {
+                connectDevice(forceForeground = true)
+            }
+        }
     }
 
     override fun onPause() {
         activityResumed = false
         updateGameState()
         super.onPause()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && !batterySettingsInProgress &&
+            !captureConsentInProgress && !canKeepBackgroundConnection()) {
+            stopService(Intent(this, ScreenCaptureService::class.java))
+            stopService(Intent(this, BackgroundConnectionService::class.java))
+            DeviceConnection.disconnect()
+            backgroundServiceRequested = false
+            connectionStarted = false
+            sharing = false
+            updateShareButton()
+        }
     }
 
     override fun onDestroy() {
@@ -529,6 +763,8 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         private const val ADMIN_PORTAL_URL = SERVER_URL
         private const val REQUEST_CAPTURE = 410
         private const val REQUEST_NOTIFICATIONS = 411
+        private const val REQUEST_BATTERY_EXEMPTION = 412
+        private const val KEY_BATTERY_PROMPT_SHOWN = "battery_prompt_shown"
         private const val SETTINGS_TAP_COUNT = 3
         private const val SETTINGS_TAP_WINDOW_MS = 1_500L
         private const val MIN_SPEED_MS = 80L
