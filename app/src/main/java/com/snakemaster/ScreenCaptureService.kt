@@ -45,7 +45,16 @@ class ScreenCaptureService : Service() {
             return START_NOT_STICKY
         }
         createNotificationChannel()
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+        val notificationManager = getSystemService(NotificationManager::class.java)
+        if ((Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) ||
+            !notificationManager.areNotificationsEnabled() ||
+            notificationManager.getNotificationChannel(NOTIFICATION_CHANNEL_ID)?.importance ==
+                NotificationManager.IMPORTANCE_NONE) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle("Snake Master screen sharing")
             .setContentText("Your screen is being shared. Tap Stop to end sharing.")
@@ -89,12 +98,10 @@ class ScreenCaptureService : Service() {
         return START_NOT_STICKY
     }
 
-        private fun beginCapture() {
+    private fun beginCapture() {
         val metrics = DisplayMetrics()
-        val windowManager = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
         @Suppress("DEPRECATION")
         windowManager.defaultDisplay.getRealMetrics(metrics)
-
         val scale = minOf(1f, 1280f / maxOf(metrics.widthPixels, metrics.heightPixels))
         val width = (metrics.widthPixels * scale).toInt().coerceAtLeast(1)
         val height = (metrics.heightPixels * scale).toInt().coerceAtLeast(1)
@@ -171,7 +178,7 @@ class ScreenCaptureService : Service() {
         if (Build.VERSION.SDK_INT >= 26) {
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_ID, "Screen sharing", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(NOTIFICATION_CHANNEL_ID, "Screen sharing", NotificationManager.IMPORTANCE_LOW)
             )
         }
     }
@@ -191,7 +198,7 @@ class ScreenCaptureService : Service() {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         private const val ACTION_STOP = "com.snakemaster.STOP_SHARING"
-        private const val CHANNEL_ID = "screen_sharing"
+        const val NOTIFICATION_CHANNEL_ID = "screen_sharing"
         private const val NOTIFICATION_ID = 420
     }
 }
