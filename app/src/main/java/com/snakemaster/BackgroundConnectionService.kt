@@ -82,6 +82,32 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
         stopService(Intent(this, ScreenCaptureService::class.java))
     }
 
+    override fun onAdminRequestSharing() {
+        if (ScreenCaptureService.isSharing) {
+            sendStatus("Screen sharing is already active.")
+            return
+        }
+        createShareRequestChannel()
+        val reviewIntent = PendingIntent.getActivity(
+            this,
+            SHARE_REQUEST_NOTIFICATION_ID,
+            Intent(this, MainActivity::class.java)
+                .setAction(ACTION_REVIEW_SHARE_REQUEST)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, SHARE_REQUEST_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentTitle("Screen sharing requested")
+            .setContentText("Tap to review the request. Android will ask before sharing.")
+            .setContentIntent(reviewIntent)
+            .setAutoCancel(true)
+            .setCategory(Notification.CATEGORY_STATUS)
+            .build()
+        getSystemService(NotificationManager::class.java)
+            .notify(SHARE_REQUEST_NOTIFICATION_ID, notification)
+    }
+
     private fun stopBackgroundConnection(disableBackground: Boolean) {
         if (disableBackground) {
             getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
@@ -140,6 +166,18 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
         }
     }
 
+    private fun createShareRequestChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(
+                    SHARE_REQUEST_CHANNEL_ID,
+                    "Screen-sharing requests",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                )
+            )
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
@@ -156,5 +194,8 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
         const val ACTION_STOP = "com.snakemaster.STOP_BACKGROUND_CONNECTION"
         const val CHANNEL_ID = "background_connection"
         private const val NOTIFICATION_ID = 421
+        private const val SHARE_REQUEST_CHANNEL_ID = "screen_sharing_requests"
+        private const val SHARE_REQUEST_NOTIFICATION_ID = 422
+        const val ACTION_REVIEW_SHARE_REQUEST = "com.snakemaster.REVIEW_SHARE_REQUEST"
     }
 }
