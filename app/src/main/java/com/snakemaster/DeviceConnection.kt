@@ -25,6 +25,7 @@ class DeviceConnection private constructor(
         fun onPairingCode(code: String, expiresAt: Long)
         fun onViewerConnected()
         fun onAccessDenied()
+        fun onAdminRequestSharing()
         fun onAdminStopSharing()
     }
 
@@ -77,6 +78,7 @@ class DeviceConnection private constructor(
                             mainHandler.post { listener.onPairingCode(code, expiresAt) }
                         }
                         "viewer_connected" -> mainHandler.post { listener.onViewerConnected() }
+                        "admin_request_sharing" -> mainHandler.post { listener.onAdminRequestSharing() }
                         "admin_stop_sharing" -> mainHandler.post { listener.onAdminStopSharing() }
                     }
                 } catch (_: Exception) {
