@@ -94,6 +94,7 @@ class ScreenCaptureService : Service() {
             return START_NOT_STICKY
         }
         captureActive = true
+        isSharing = true
         notifySharingState(true)
         return START_NOT_STICKY
     }
@@ -161,6 +162,7 @@ class ScreenCaptureService : Service() {
             }
             captureActive = false
         }
+        isSharing = false
         display?.release()
         display = null
         imageReader?.setOnImageAvailableListener(null, null)
@@ -199,6 +201,9 @@ class ScreenCaptureService : Service() {
         const val EXTRA_SHARING = "sharing"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
+        @Volatile
+        var isSharing = false
+            private set
         private const val ACTION_STOP = "com.snakemaster.STOP_SHARING"
         const val NOTIFICATION_CHANNEL_ID = "screen_sharing"
         private const val NOTIFICATION_ID = 420
