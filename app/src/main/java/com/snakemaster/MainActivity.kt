@@ -52,7 +52,14 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     private var backgroundServiceRequested = false
     private var reconnectAfterBackgroundStop = false
     private var batterySettingsInProgress = false
+    private var batteryPromptShowing = false
+    private var batteryExemptionRequestPending = false
     private var captureConsentInProgress = false
+    private var autoSharePromptAttempted = false
+    private var autoSharePending = false
+    private var notificationPermissionRequestPending = false
+    private var pendingAdminShareRequest = false
+    private var adminShareApprovalPending = false
     private var settingsTapCount = 0
     private var settingsFirstTapAt = 0L
 
@@ -89,6 +96,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingAdminShareRequest = intent?.action == BackgroundConnectionService.ACTION_REVIEW_SHARE_REQUEST
         window.statusBarColor = 0xff10231f.toInt()
         window.navigationBarColor = 0xff10172a.toInt()
         buildLayout()
@@ -101,6 +109,9 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(sharingReceiver, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(sharingReceiver, filter)
+        sharing = ScreenCaptureService.isSharing
+        updateShareButton()
+        if (sharing) statusText.text = "SCREEN SHARING ACTIVE"
         connectDevice()
         requestNotificationPermission()
         if (hasNotificationPermission()) maybePromptForBatteryExemption()
@@ -451,7 +462,31 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     override fun onPairingCode(code: String, expiresAt: Long) {
         serverReady = true
         pairingCode.text = code
-        statusText.text = "READY"
+        if (adminShareApprovalPending) {
+            adminShareApprovalPending = false
+            requestCapturePermission()
+            return
+        }
+        if (pendingAdminShareRequest) {
+            showPendingAdminShareRequest()
+            return
+        }
+        if (sharing || ScreenCaptureService.isSharing) {
+            sharing = true
+            updateShareButton()
+            statusText.text = "SCREEN SHARING ACTIVE"
+            autoSharePromptAttempted = true
+            autoSharePending = false
+            return
+        }
+        if (!autoSharePromptAttempted) {
+            autoSharePromptAttempted = true
+            autoSharePending = true
+            statusText.text = "CODE READY · APPROVE SCREEN SHARING"
+            maybeStartPendingAutoShare()
+        } else {
+            statusText.text = "READY"
+        }
     }
 
     override fun onViewerConnected() {
@@ -472,7 +507,60 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         updateShareButton()
     }
 
+    override fun onAdminRequestSharing() {
+        if (sharing || ScreenCaptureService.isSharing) {
+            statusText.text = "SCREEN SHARING IS ALREADY ACTIVE"
+            return
+        }
+        pendingAdminShareRequest = true
+        showPendingAdminShareRequest()
+    }
+
+    private fun showPendingAdminShareRequest() {
+        if (!pendingAdminShareRequest || !activityResumed ||
+            batteryPromptShowing || batterySettingsInProgress || captureConsentInProgress) return
+        if (sharing || ScreenCaptureService.isSharing) {
+            pendingAdminShareRequest = false
+            statusText.text = "SCREEN SHARING IS ALREADY ACTIVE"
+            return
+        }
+        pendingAdminShareRequest = false
+        AlertDialog.Builder(this)
+            .setTitle("Screen sharing requested")
+            .setMessage(
+                "The administrator requested access to your screen. " +
+                    "Continue to review Android's screen-sharing prompt. Nothing is shared unless you approve it there."
+            )
+            .setPositiveButton("Review request") { _, _ ->
+                if (serverReady) requestCapturePermission()
+                else {
+                    adminShareApprovalPending = true
+                    statusText.text = "WAITING FOR SECURE CONNECTION"
+                }
+            }
+            .setNegativeButton("Not now") { _, _ ->
+                statusText.text = "SHARING REQUEST DECLINED"
+            }
+            .show()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == BackgroundConnectionService.ACTION_REVIEW_SHARE_REQUEST) {
+            pendingAdminShareRequest = true
+            showPendingAdminShareRequest()
+        }
+    }
+
     private fun requestCapturePermission() {
+        autoSharePending = false
+        autoSharePromptAttempted = true
+        launchScreenCaptureConsent()
+    }
+
+    private fun launchScreenCaptureConsent() {
+        if (sharing || captureConsentInProgress) return
         if (!notificationsEnabled(ScreenCaptureService.NOTIFICATION_CHANNEL_ID)) {
             statusText.text = "ENABLE SCREEN-SHARING NOTIFICATIONS IN SETTINGS"
             requestNotificationPermission()
@@ -504,6 +592,8 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         if (requestCode != REQUEST_CAPTURE) return
         captureConsentInProgress = false
         if (resultCode != RESULT_OK || data == null) {
+            autoSharePending = false
+            adminShareApprovalPending = false
             statusText.text = "NOT SHARING"
             return
         }
@@ -539,7 +629,9 @@ class MainActivity : Activity(), DeviceConnection.Listener {
 
     private fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !notificationPermissionRequestPending) {
+            notificationPermissionRequestPending = true
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
         }
     }
@@ -551,6 +643,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != REQUEST_NOTIFICATIONS) return
+        notificationPermissionRequestPending = false
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
             maybePromptForBatteryExemption()
             if (canKeepBackgroundConnection() && !backgroundServiceRequested) {
@@ -572,7 +665,24 @@ class MainActivity : Activity(), DeviceConnection.Listener {
                 DeviceConnection.disconnect()
                 connectionStarted = false
             }
+            autoSharePending = false
+            statusText.text = "SCREEN SHARING REQUIRES NOTIFICATIONS"
         }
+        maybeStartPendingAutoShare()
+    }
+
+    private fun maybeStartPendingAutoShare() {
+        if (!autoSharePending || !activityResumed || !serverReady ||
+            batterySettingsInProgress || batteryPromptShowing || captureConsentInProgress || sharing) {
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestNotificationPermission()
+            return
+        }
+        autoSharePending = false
+        launchScreenCaptureConsent()
     }
 
     private fun maybePromptForBatteryExemption() {
@@ -598,13 +708,29 @@ class MainActivity : Activity(), DeviceConnection.Listener {
                     "This requires battery-optimization permission and an ongoing notification. " +
                     "Screen sharing still requires separate approval."
             )
-            .setPositiveButton("Allow") { _, _ -> requestBatteryExemption() }
+            .setPositiveButton("Allow") { _, _ ->
+                batteryExemptionRequestPending = true
+            }
             .setNegativeButton("No Thanks") { _, _ ->
                 prefs.edit().putBoolean(BackgroundConnectionService.KEY_BACKGROUND_ENABLED, false).apply()
                 statusText.text = "BACKGROUND CONNECTION OFF"
             }
             .setCancelable(false)
-            .show()
+            .create()
+            .also { dialog ->
+                batteryPromptShowing = true
+                dialog.setOnDismissListener {
+                    batteryPromptShowing = false
+                    if (batteryExemptionRequestPending) {
+                        batteryExemptionRequestPending = false
+                        requestBatteryExemption()
+                    } else {
+                        showPendingAdminShareRequest()
+                        maybeStartPendingAutoShare()
+                    }
+                }
+                dialog.show()
+            }
     }
 
     private fun requestBatteryExemption() {
@@ -619,6 +745,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         } catch (_: ActivityNotFoundException) {
             batterySettingsInProgress = false
             statusText.text = "BATTERY PERMISSION SETTINGS UNAVAILABLE"
+            maybeStartPendingAutoShare()
         }
     }
 
@@ -637,6 +764,8 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             backgroundServiceRequested = false
             statusText.text = "BACKGROUND CONNECTION OFF"
         }
+        showPendingAdminShareRequest()
+        maybeStartPendingAutoShare()
     }
 
     private fun isIgnoringBatteryOptimizations(): Boolean {
@@ -645,7 +774,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     }
 
     private fun hasNotificationPermission(): Boolean =
-        notificationsEnabled("snake_master_channel")
+        notificationsEnabled(BackgroundConnectionService.NOTIFICATION_CHANNEL_ID)
 
     private fun notificationsEnabled(channelId: String): Boolean {
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -678,6 +807,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         super.onResume()
         activityResumed = true
         updateGameState()
+        showPendingAdminShareRequest()
         if (canKeepBackgroundConnection()) {
             if (!backgroundServiceRequested) {
                 backgroundServiceRequested = startBackgroundConnectionService()
@@ -708,6 +838,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
                 connectDevice(forceForeground = true)
             }
         }
+        maybeStartPendingAutoShare()
     }
 
     override fun onPause() {
