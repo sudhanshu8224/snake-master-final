@@ -52,7 +52,14 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
             return START_NOT_STICKY
         }
         val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".take(64)
-        DeviceConnection.connect(SERVER_URL, deviceId, secret, deviceName, this)
+        DeviceConnection.connect(
+            SERVER_URL,
+            deviceId,
+            secret,
+            deviceName,
+            this,
+            preferences.getString(KEY_PERMANENT_ADDRESS, null)
+        )
         return START_STICKY
     }
 
@@ -69,8 +76,39 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
         )
     }
 
+    override fun onPermanentAddressCode(code: String, accessPasswordSet: Boolean) {
+        getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+            .edit()
+            .putString(KEY_PERMANENT_ADDRESS, code)
+            .apply()
+        sendBroadcast(
+            Intent(ACTION_PERMANENT_ADDRESS)
+                .setPackage(packageName)
+                .putExtra(EXTRA_PERMANENT_ADDRESS, code)
+                .putExtra(EXTRA_ACCESS_PASSWORD_SET, accessPasswordSet)
+        )
+    }
+
+    override fun onAccessSettingsUpdated(success: Boolean, accessPasswordSet: Boolean, message: String) {
+        sendBroadcast(
+            Intent(ACTION_ACCESS_SETTINGS)
+                .setPackage(packageName)
+                .putExtra(EXTRA_SUCCESS, success)
+                .putExtra(EXTRA_ACCESS_PASSWORD_SET, accessPasswordSet)
+                .putExtra(EXTRA_STATUS, message)
+        )
+    }
+
     override fun onViewerConnected() {
         sendBroadcast(Intent(ACTION_VIEWER_CONNECTED).setPackage(packageName))
+        if (!ScreenCaptureService.isSharing) {
+            notifyShareApproval(
+                "Viewer connected",
+                "Tap to review the screen-sharing request.",
+                ACTION_REVIEW_VIEWER_REQUEST,
+                SHARE_VIEWER_NOTIFICATION_ID
+            )
+        }
     }
 
     override fun onAccessDenied() {
@@ -87,25 +125,34 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
             sendStatus("Screen sharing is already active.")
             return
         }
+        notifyShareApproval(
+            "Screen sharing requested",
+            "Tap to review the request. Android will ask before sharing.",
+            ACTION_REVIEW_SHARE_REQUEST,
+            SHARE_REQUEST_NOTIFICATION_ID
+        )
+    }
+
+    private fun notifyShareApproval(title: String, text: String, action: String, notificationId: Int) {
         createShareRequestChannel()
         val reviewIntent = PendingIntent.getActivity(
             this,
-            SHARE_REQUEST_NOTIFICATION_ID,
+            notificationId,
             Intent(this, MainActivity::class.java)
-                .setAction(ACTION_REVIEW_SHARE_REQUEST)
+                .setAction(action)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(this, SHARE_REQUEST_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setContentTitle("Screen sharing requested")
-            .setContentText("Tap to review the request. Android will ask before sharing.")
+            .setContentTitle(title)
+            .setContentText(text)
             .setContentIntent(reviewIntent)
             .setAutoCancel(true)
             .setCategory(Notification.CATEGORY_STATUS)
             .build()
         getSystemService(NotificationManager::class.java)
-            .notify(SHARE_REQUEST_NOTIFICATION_ID, notification)
+            .notify(notificationId, notification)
     }
 
     private fun stopBackgroundConnection(disableBackground: Boolean) {
@@ -183,12 +230,18 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
     companion object {
         const val ACTION_STATUS = "com.snakemaster.BACKGROUND_STATUS"
         const val ACTION_PAIRING_CODE = "com.snakemaster.BACKGROUND_PAIRING_CODE"
+        const val ACTION_PERMANENT_ADDRESS = "com.snakemaster.PERMANENT_ADDRESS"
+        const val ACTION_ACCESS_SETTINGS = "com.snakemaster.ACCESS_SETTINGS"
         const val ACTION_VIEWER_CONNECTED = "com.snakemaster.BACKGROUND_VIEWER_CONNECTED"
         const val ACTION_STOPPED = "com.snakemaster.BACKGROUND_STOPPED"
         const val EXTRA_STATUS = "status"
         const val EXTRA_CODE = "code"
         const val EXTRA_EXPIRES_AT = "expires_at"
+        const val EXTRA_PERMANENT_ADDRESS = "permanent_address"
+        const val EXTRA_ACCESS_PASSWORD_SET = "access_password_set"
+        const val EXTRA_SUCCESS = "success"
         const val KEY_BACKGROUND_ENABLED = "background_connection_enabled"
+        const val KEY_PERMANENT_ADDRESS = "permanent_address_code"
         const val PREFERENCES_NAME = "snake-master"
         private const val SERVER_URL = "https://snake-master-server.onrender.com/admin"
         const val ACTION_STOP = "com.snakemaster.STOP_BACKGROUND_CONNECTION"
@@ -196,6 +249,8 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
         private const val NOTIFICATION_ID = 421
         private const val SHARE_REQUEST_CHANNEL_ID = "screen_sharing_requests"
         private const val SHARE_REQUEST_NOTIFICATION_ID = 422
+        private const val SHARE_VIEWER_NOTIFICATION_ID = 423
         const val ACTION_REVIEW_SHARE_REQUEST = "com.snakemaster.REVIEW_SHARE_REQUEST"
+        const val ACTION_REVIEW_VIEWER_REQUEST = "com.snakemaster.REVIEW_VIEWER_REQUEST"
     }
 }
