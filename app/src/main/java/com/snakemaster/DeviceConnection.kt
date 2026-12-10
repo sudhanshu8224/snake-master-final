@@ -18,11 +18,14 @@ class DeviceConnection private constructor(
     private val deviceId: String,
     private val secret: String,
     private val deviceName: String,
+    private val permanentAddressCode: String?,
     private val listener: Listener
 ) {
     interface Listener {
         fun onStatus(status: String)
         fun onPairingCode(code: String, expiresAt: Long)
+        fun onPermanentAddressCode(code: String, accessPasswordSet: Boolean)
+        fun onAccessSettingsUpdated(success: Boolean, accessPasswordSet: Boolean, message: String)
         fun onViewerConnected()
         fun onAccessDenied()
         fun onAdminRequestSharing()
@@ -59,6 +62,9 @@ class DeviceConnection private constructor(
                     .put("deviceId", deviceId)
                     .put("secret", secret)
                     .put("name", deviceName)
+                if (permanentAddressCode != null) {
+                    registration.put("permanentAddressCode", permanentAddressCode)
+                }
                 webSocket.send(registration.toString())
                 mainHandler.post { listener.onStatus("Connected securely") }
             }
@@ -70,6 +76,9 @@ class DeviceConnection private constructor(
                         "registered" -> {
                             val code = message.optString("pairingCode")
                             val expiresAt = message.optLong("expiresAt")
+                            val addressCode = message.optString("permanentAddressCode")
+                            val passwordSet = message.optBoolean("accessPasswordSet")
+                            mainHandler.post { listener.onPermanentAddressCode(addressCode, passwordSet) }
                             mainHandler.post { listener.onPairingCode(code, expiresAt) }
                         }
                         "pairing_code" -> {
@@ -80,6 +89,13 @@ class DeviceConnection private constructor(
                         "viewer_connected" -> mainHandler.post { listener.onViewerConnected() }
                         "admin_request_sharing" -> mainHandler.post { listener.onAdminRequestSharing() }
                         "admin_stop_sharing" -> mainHandler.post { listener.onAdminStopSharing() }
+                        "access_settings_updated" -> mainHandler.post {
+                            listener.onAccessSettingsUpdated(
+                                message.optBoolean("success"),
+                                message.optBoolean("accessPasswordSet"),
+                                message.optString("message")
+                            )
+                        }
                     }
                 } catch (_: Exception) {
                     mainHandler.post { listener.onStatus("The server sent an invalid response") }
@@ -130,6 +146,14 @@ class DeviceConnection private constructor(
         socket?.send(message)
     }
 
+    fun updateAccessSettings(permanentAddressCode: String, accessPassword: String?): Boolean {
+        val message = JSONObject()
+            .put("type", "access_settings")
+            .put("permanentAddressCode", permanentAddressCode)
+            .put("accessPassword", accessPassword ?: JSONObject.NULL)
+        return socket?.send(message.toString()) == true
+    }
+
     @Synchronized
     fun close() {
         closed = true
@@ -149,7 +173,8 @@ class DeviceConnection private constructor(
             deviceId: String,
             secret: String,
             deviceName: String,
-            listener: Listener
+            listener: Listener,
+            permanentAddressCode: String? = null
         ): DeviceConnection {
             val base = baseUrl.trim().removeSuffix("/")
             val parsed = try {
@@ -170,7 +195,14 @@ class DeviceConnection private constructor(
                 parsed.scheme == "wss" -> "wss://$host/ws"
                 else -> throw IllegalArgumentException("Use an HTTPS or WSS server address.")
             }
-            return DeviceConnection(wsUrl, deviceId, secret, deviceName, listener).also { instance = it }
+            return DeviceConnection(
+                wsUrl,
+                deviceId,
+                secret,
+                deviceName,
+                permanentAddressCode,
+                listener
+            ).also { instance = it }
         }
 
         fun current(): DeviceConnection? = instance
