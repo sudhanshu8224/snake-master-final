@@ -662,7 +662,8 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         updateShareButton()
     }
 
-     fun onAdminRequestSharing() {
+     override fun onAdminRequestSharing() {
+
         if (sharing || ScreenCaptureService.isSharing) {
             statusText.text = "SCREEN SHARING IS ALREADY ACTIVE"
             return
@@ -941,7 +942,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     }
 
     private fun hasNotificationPermission(): Boolean =
-        notificationsEnabled(BackgroundConnectionService.NOTIFICATION_CHANNEL_ID)
+        notificationsEnabled("snake_master_channel")
 
     private fun notificationsEnabled(channelId: String): Boolean {
         if (Build.VERSION.SDK_INT >= 33 &&
