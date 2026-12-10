@@ -19,16 +19,21 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
+import android.text.InputFilter
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
 import java.util.UUID
+import java.security.SecureRandom
 
 class MainActivity : Activity(), DeviceConnection.Listener {
     private lateinit var pairingCode: TextView
@@ -37,13 +42,16 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     private lateinit var gameView: SnakeGameView
     private lateinit var blockPuzzleView: BlockPuzzleView
     private lateinit var gamePage: LinearLayout
-    private lateinit var settingsPage: LinearLayout
+    private lateinit var settingsPage: ScrollView
     private lateinit var snakePanel: LinearLayout
     private lateinit var modeContainer: FrameLayout
     private lateinit var snakeModeButton: Button
     private lateinit var blockPuzzleModeButton: Button
     private lateinit var statsText: TextView
     private lateinit var speedText: TextView
+    private lateinit var permanentAddressCodeText: TextView
+    private lateinit var accessPasswordInput: EditText
+    private lateinit var accessPasswordStatus: TextView
     private var blockPuzzleSelected = false
     private var serverReady = false
     private var sharing = false
@@ -58,8 +66,10 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     private var autoSharePromptAttempted = false
     private var autoSharePending = false
     private var notificationPermissionRequestPending = false
+    private var capturePendingForNotifications = false
     private var pendingAdminShareRequest = false
     private var adminShareApprovalPending = false
+    private var pendingViewerCaptureRequest = false
     private var settingsTapCount = 0
     private var settingsFirstTapAt = 0L
 
@@ -77,6 +87,17 @@ class MainActivity : Activity(), DeviceConnection.Listener {
                     onPairingCode(
                         intent.getStringExtra(BackgroundConnectionService.EXTRA_CODE).orEmpty(),
                         intent.getLongExtra(BackgroundConnectionService.EXTRA_EXPIRES_AT, 0L)
+                    )
+                BackgroundConnectionService.ACTION_PERMANENT_ADDRESS ->
+                    onPermanentAddressCode(
+                        intent.getStringExtra(BackgroundConnectionService.EXTRA_PERMANENT_ADDRESS).orEmpty(),
+                        intent.getBooleanExtra(BackgroundConnectionService.EXTRA_ACCESS_PASSWORD_SET, false)
+                    )
+                BackgroundConnectionService.ACTION_ACCESS_SETTINGS ->
+                    onAccessSettingsUpdated(
+                        intent.getBooleanExtra(BackgroundConnectionService.EXTRA_SUCCESS, false),
+                        intent.getBooleanExtra(BackgroundConnectionService.EXTRA_ACCESS_PASSWORD_SET, false),
+                        intent.getStringExtra(BackgroundConnectionService.EXTRA_STATUS).orEmpty()
                     )
                 BackgroundConnectionService.ACTION_VIEWER_CONNECTED -> onViewerConnected()
                 BackgroundConnectionService.ACTION_STOPPED -> {
@@ -97,6 +118,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingAdminShareRequest = intent?.action == BackgroundConnectionService.ACTION_REVIEW_SHARE_REQUEST
+        pendingViewerCaptureRequest = intent?.action == BackgroundConnectionService.ACTION_REVIEW_VIEWER_REQUEST
         window.statusBarColor = 0xff10231f.toInt()
         window.navigationBarColor = 0xff10172a.toInt()
         buildLayout()
@@ -104,6 +126,8 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             addAction(ScreenCaptureService.ACTION_SHARING_STATE)
             addAction(BackgroundConnectionService.ACTION_STATUS)
             addAction(BackgroundConnectionService.ACTION_PAIRING_CODE)
+            addAction(BackgroundConnectionService.ACTION_PERMANENT_ADDRESS)
+            addAction(BackgroundConnectionService.ACTION_ACCESS_SETTINGS)
             addAction(BackgroundConnectionService.ACTION_VIEWER_CONNECTED)
             addAction(BackgroundConnectionService.ACTION_STOPPED)
         }
@@ -279,7 +303,10 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             setPadding(0, 0, 0, 0)
         }
 
-    private fun buildSettingsPage() = LinearLayout(this).apply {
+    private fun buildSettingsPage() = ScrollView(this).apply {
+        isFillViewport = true
+        setBackgroundColor(0xff10172a.toInt())
+        addView(LinearLayout(this@MainActivity).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.CENTER
         setPadding(dp(24), dp(20), dp(24), dp(20))
@@ -350,6 +377,86 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         }
         addView(pairingCode, matchWrap())
 
+        addView(TextView(this@MainActivity).apply {
+            text = "PERMANENT ADDRESS CODE"
+            textSize = 12f
+            letterSpacing = .12f
+            setTextColor(0xffa7b3cc.toInt())
+            gravity = Gravity.CENTER
+            setPadding(0, dp(18), 0, dp(2))
+        }, matchWrap())
+
+        permanentAddressCodeText = TextView(this@MainActivity).apply {
+            text = permanentAddressCode()
+            textSize = 24f
+            letterSpacing = .14f
+            setTextColor(0xff70d6b7.toInt())
+            gravity = Gravity.CENTER
+            contentDescription = "Permanent device address code"
+        }
+        addView(permanentAddressCodeText, matchWrap())
+
+        addView(TextView(this@MainActivity).apply {
+            text = "OPTIONAL ACCESS PASSWORD · 8–128 CHARACTERS"
+            textSize = 10f
+            letterSpacing = .04f
+            setTextColor(0xffa7b3cc.toInt())
+            gravity = Gravity.CENTER
+            setPadding(0, dp(12), 0, dp(4))
+        }, matchWrap())
+
+        accessPasswordInput = EditText(this@MainActivity).apply {
+            hint = "Set or replace password"
+            textSize = 14f
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            filters = arrayOf(InputFilter.LengthFilter(128))
+            setSingleLine(true)
+            setTextColor(0xffe6edf7.toInt())
+            setHintTextColor(0xff78859f.toInt())
+            setPadding(dp(12), 0, dp(12), 0)
+        }
+        addView(accessPasswordInput, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(48)
+        ))
+
+        accessPasswordStatus = TextView(this@MainActivity).apply {
+            text = "Checking access password status…"
+            textSize = 11f
+            setTextColor(0xffa7b3cc.toInt())
+            gravity = Gravity.CENTER
+        }
+        addView(accessPasswordStatus, matchWrap())
+
+        addView(actionButton("SAVE ACCESS PASSWORD") {
+            val password = accessPasswordInput.text.toString()
+            if (password.length !in MIN_ACCESS_PASSWORD_LENGTH..MAX_ACCESS_PASSWORD_LENGTH) {
+                accessPasswordStatus.text = "Use a password of 8 to 128 characters."
+                return@actionButton
+            }
+            if (DeviceConnection.current()?.updateAccessSettings(permanentAddressCode(), password) == true) {
+                accessPasswordInput.text.clear()
+                accessPasswordStatus.text = "Saving access password securely…"
+            } else {
+                accessPasswordStatus.text = "Connect to the server before changing the access password."
+            }
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(44)
+        ).apply { topMargin = dp(6) })
+
+        addView(actionButton("REMOVE ACCESS PASSWORD", prominent = false) {
+            if (DeviceConnection.current()?.updateAccessSettings(permanentAddressCode(), null) == true) {
+                accessPasswordInput.text.clear()
+                accessPasswordStatus.text = "Removing access password…"
+            } else {
+                accessPasswordStatus.text = "Connect to the server before changing the access password."
+            }
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(44)
+        ).apply { topMargin = dp(4) })
+
         statusText = TextView(this@MainActivity).apply {
             textSize = 12f
             letterSpacing = .1f
@@ -380,6 +487,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             LinearLayout.LayoutParams.MATCH_PARENT,
             dp(48)
         ).apply { topMargin = dp(8) })
+        })
     }
 
     private fun actionButton(label: String, prominent: Boolean = true, onClick: () -> Unit) =
@@ -423,9 +531,19 @@ class MainActivity : Activity(), DeviceConnection.Listener {
 
     private fun preferences() = getSharedPreferences("snake-master", MODE_PRIVATE)
 
+    private fun permanentAddressCode(): String {
+        val prefs = preferences()
+        val saved = prefs.getString(KEY_PERMANENT_ADDRESS, null)
+        if (saved != null && saved.matches(Regex("\\d{9}"))) return saved
+        val generated = SecureRandom().nextInt(1_000_000_000).toString().padStart(9, '0')
+        prefs.edit().putString(KEY_PERMANENT_ADDRESS, generated).apply()
+        return generated
+    }
+
     private fun connectDevice(forceForeground: Boolean = false) {
         serverReady = false
         pairingCode.text = "------"
+        val addressCode = permanentAddressCode()
         val prefs = preferences()
         val deviceId = prefs.getString("device_id", null) ?: UUID.randomUUID().toString().also {
             prefs.edit().putString("device_id", it).apply()
@@ -444,7 +562,14 @@ class MainActivity : Activity(), DeviceConnection.Listener {
                 return
             }
         }
-        DeviceConnection.connect(SERVER_URL, deviceId, secret, name, this)
+        DeviceConnection.connect(
+            SERVER_URL,
+            deviceId,
+            secret,
+            name,
+            this,
+            addressCode
+        )
         connectionStarted = true
     }
 
@@ -464,6 +589,11 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         pairingCode.text = code
         if (adminShareApprovalPending) {
             adminShareApprovalPending = false
+            requestCapturePermission()
+            return
+        }
+        if (pendingViewerCaptureRequest) {
+            pendingViewerCaptureRequest = false
             requestCapturePermission()
             return
         }
@@ -489,9 +619,34 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         }
     }
 
+    override fun onPermanentAddressCode(code: String, accessPasswordSet: Boolean) {
+        if (!code.matches(Regex("\\d{9}"))) return
+        preferences().edit().putString(KEY_PERMANENT_ADDRESS, code).apply()
+        if (::permanentAddressCodeText.isInitialized) permanentAddressCodeText.text = code
+        if (::accessPasswordStatus.isInitialized) {
+            accessPasswordStatus.text =
+                if (accessPasswordSet) "Access password is set" else "Access password is not set"
+        }
+    }
+
+    override fun onAccessSettingsUpdated(success: Boolean, accessPasswordSet: Boolean, message: String) {
+        if (!::accessPasswordStatus.isInitialized) return
+        accessPasswordStatus.text = if (!success) {
+            message.ifBlank { "Could not update access settings." }
+        } else if (accessPasswordSet) {
+            "Access password saved securely on the server."
+        } else {
+            "Access password removed."
+        }
+    }
+
     override fun onViewerConnected() {
         pairingCode.text = "IN USE"
         statusText.text = "CONNECTED"
+        if (!sharing && !ScreenCaptureService.isSharing) {
+            if (activityResumed) requestCapturePermission()
+            else pendingViewerCaptureRequest = true
+        }
     }
 
     override fun onAccessDenied() {
@@ -507,7 +662,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         updateShareButton()
     }
 
-    override fun onAdminRequestSharing() {
+     fun onAdminRequestSharing() {
         if (sharing || ScreenCaptureService.isSharing) {
             statusText.text = "SCREEN SHARING IS ALREADY ACTIVE"
             return
@@ -550,6 +705,12 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         if (intent.action == BackgroundConnectionService.ACTION_REVIEW_SHARE_REQUEST) {
             pendingAdminShareRequest = true
             showPendingAdminShareRequest()
+        } else if (intent.action == BackgroundConnectionService.ACTION_REVIEW_VIEWER_REQUEST) {
+            pendingViewerCaptureRequest = true
+            if (activityResumed && serverReady) {
+                pendingViewerCaptureRequest = false
+                requestCapturePermission()
+            }
         }
     }
 
@@ -563,6 +724,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         if (sharing || captureConsentInProgress) return
         if (!notificationsEnabled(ScreenCaptureService.NOTIFICATION_CHANNEL_ID)) {
             statusText.text = "ENABLE SCREEN-SHARING NOTIFICATIONS IN SETTINGS"
+            capturePendingForNotifications = true
             requestNotificationPermission()
             return
         }
@@ -650,6 +812,10 @@ class MainActivity : Activity(), DeviceConnection.Listener {
                 backgroundServiceRequested = startBackgroundConnectionService()
                 if (backgroundServiceRequested) connectionStarted = true
             }
+            if (capturePendingForNotifications) {
+                capturePendingForNotifications = false
+                launchScreenCaptureConsent()
+            }
         } else {
             maybePromptForBatteryExemption()
             if (backgroundServiceRequested) {
@@ -666,6 +832,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
                 connectionStarted = false
             }
             autoSharePending = false
+            capturePendingForNotifications = false
             statusText.text = "SCREEN SHARING REQUIRES NOTIFICATIONS"
         }
         maybeStartPendingAutoShare()
@@ -774,7 +941,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     }
 
     private fun hasNotificationPermission(): Boolean =
-        notificationsEnabled("snake_master_channel")
+        notificationsEnabled(BackgroundConnectionService.NOTIFICATION_CHANNEL_ID)
 
     private fun notificationsEnabled(channelId: String): Boolean {
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -808,6 +975,12 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         activityResumed = true
         updateGameState()
         showPendingAdminShareRequest()
+        if (pendingViewerCaptureRequest) {
+            if (serverReady) {
+                pendingViewerCaptureRequest = false
+                requestCapturePermission()
+            }
+        }
         if (canKeepBackgroundConnection()) {
             if (!backgroundServiceRequested) {
                 backgroundServiceRequested = startBackgroundConnectionService()
@@ -896,6 +1069,9 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         private const val REQUEST_NOTIFICATIONS = 411
         private const val REQUEST_BATTERY_EXEMPTION = 412
         private const val KEY_BATTERY_PROMPT_SHOWN = "battery_prompt_shown"
+        private const val KEY_PERMANENT_ADDRESS = "permanent_address_code"
+        private const val MIN_ACCESS_PASSWORD_LENGTH = 8
+        private const val MAX_ACCESS_PASSWORD_LENGTH = 128
         private const val SETTINGS_TAP_COUNT = 3
         private const val SETTINGS_TAP_WINDOW_MS = 1_500L
         private const val MIN_SPEED_MS = 80L
