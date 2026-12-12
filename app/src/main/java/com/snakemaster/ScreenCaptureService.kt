@@ -37,6 +37,14 @@ class ScreenCaptureService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (projection != null && captureActive) {
+            return START_STICKY
+        }
+        if (intent == null) {
+            // MediaProjection consent cannot be restored after the service process is recreated.
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
         @Suppress("DEPRECATION")
         val resultData = intent?.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
@@ -96,13 +104,11 @@ class ScreenCaptureService : Service() {
         captureActive = true
         isSharing = true
         notifySharingState(true)
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun beginCapture() {
         val metrics = DisplayMetrics()
-        val windowManager = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
-
         @Suppress("DEPRECATION")
         windowManager.defaultDisplay.getRealMetrics(metrics)
         val scale = minOf(1f, 1280f / maxOf(metrics.widthPixels, metrics.heightPixels))
