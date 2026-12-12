@@ -134,7 +134,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(sharingReceiver, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(sharingReceiver, filter)
-        sharing = ScreenCaptureService.isSharing
+        sharing = ScreenCaptureService.isCapturing
         updateShareButton()
         if (sharing) statusText.text = "SCREEN SHARING ACTIVE"
         connectDevice()
@@ -178,15 +178,17 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             val now = SystemClock.elapsedRealtime()
             if (now - settingsFirstTapAt > SETTINGS_TAP_WINDOW_MS) {
                 settingsTapCount = 0
+                settingsFirstTapAt = 0L
             }
             if (settingsTapCount == 0) settingsFirstTapAt = now
             settingsTapCount++
             if (settingsTapCount == SETTINGS_TAP_COUNT) {
                 settingsTapCount = 0
+                settingsFirstTapAt = 0L
                 showSettings(true)
             }
         }.apply {
-            contentDescription = "Tap three times quickly to open pairing and game settings"
+            contentDescription = "Tap ten times quickly to open pairing and game settings"
             textSize = 24f
         }, LinearLayout.LayoutParams(dp(52), dp(48)))
         addView(header, matchWrap())
@@ -729,6 +731,13 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     }
 
     private fun launchScreenCaptureConsent() {
+        if (ScreenCaptureService.isCapturing) {
+            sharing = true
+            autoSharePending = false
+            updateShareButton()
+            statusText.text = "SCREEN SHARING ACTIVE"
+            return
+        }
         if (sharing || captureConsentInProgress) return
         if (!notificationsEnabled(ScreenCaptureService.NOTIFICATION_CHANNEL_ID)) {
             statusText.text = "ENABLE SCREEN-SHARING NOTIFICATIONS IN SETTINGS"
@@ -1045,13 +1054,10 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         if (!isChangingConfigurations && !batterySettingsInProgress &&
             !batteryOptimizationSettingsInProgress &&
             !captureConsentInProgress && !canKeepBackgroundConnection()) {
-            stopService(Intent(this, ScreenCaptureService::class.java))
             stopService(Intent(this, BackgroundConnectionService::class.java))
             DeviceConnection.disconnect()
             backgroundServiceRequested = false
             connectionStarted = false
-            sharing = false
-            updateShareButton()
         }
     }
 
@@ -1093,7 +1099,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         private const val KEY_PERMANENT_ADDRESS = "permanent_address_code"
         private const val MIN_ACCESS_PASSWORD_LENGTH = 8
         private const val MAX_ACCESS_PASSWORD_LENGTH = 128
-        private const val SETTINGS_TAP_COUNT = 3
+        private const val SETTINGS_TAP_COUNT = 10
         private const val SETTINGS_TAP_WINDOW_MS = 1_500L
         private const val MIN_SPEED_MS = 80L
         private const val MAX_SPEED_MS = 300L
