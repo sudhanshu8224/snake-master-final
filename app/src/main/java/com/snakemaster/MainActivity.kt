@@ -60,6 +60,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     private var backgroundServiceRequested = false
     private var reconnectAfterBackgroundStop = false
     private var batterySettingsInProgress = false
+    private var batteryOptimizationSettingsInProgress = false
     private var batteryPromptShowing = false
     private var batteryExemptionRequestPending = false
     private var captureConsentInProgress = false
@@ -319,6 +320,13 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             setTextColor(0xff70d6b7.toInt())
             gravity = Gravity.CENTER
         }, matchWrap())
+
+        addView(actionButton("BATTERY OPTIMIZATION SETTINGS", prominent = false) {
+            openBatteryOptimizationSettings()
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(44)
+        ).apply { topMargin = dp(12) })
 
         addView(TextView(this@MainActivity).apply {
             text = "GAME SPEED"
@@ -662,8 +670,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         updateShareButton()
     }
 
-     override fun onAdminRequestSharing() {
-
+    override fun onAdminRequestSharing() {
         if (sharing || ScreenCaptureService.isSharing) {
             statusText.text = "SCREEN SHARING IS ALREADY ACTIVE"
             return
@@ -841,7 +848,8 @@ class MainActivity : Activity(), DeviceConnection.Listener {
 
     private fun maybeStartPendingAutoShare() {
         if (!autoSharePending || !activityResumed || !serverReady ||
-            batterySettingsInProgress || batteryPromptShowing || captureConsentInProgress || sharing) {
+            batterySettingsInProgress || batteryOptimizationSettingsInProgress ||
+            batteryPromptShowing || captureConsentInProgress || sharing) {
             return
         }
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -917,6 +925,16 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         }
     }
 
+    private fun openBatteryOptimizationSettings() {
+        batteryOptimizationSettingsInProgress = true
+        try {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        } catch (_: ActivityNotFoundException) {
+            batteryOptimizationSettingsInProgress = false
+            statusText.text = "BATTERY PERMISSION SETTINGS UNAVAILABLE"
+        }
+    }
+
     private fun applyBatteryExemptionResult() {
         val enabled = isIgnoringBatteryOptimizations()
         preferences().edit()
@@ -942,7 +960,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     }
 
     private fun hasNotificationPermission(): Boolean =
-        notificationsEnabled("snake_master_channel")
+        notificationsEnabled(BackgroundConnectionService.NOTIFICATION_CHANNEL_ID)
 
     private fun notificationsEnabled(channelId: String): Boolean {
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -974,6 +992,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     override fun onResume() {
         super.onResume()
         activityResumed = true
+        batteryOptimizationSettingsInProgress = false
         updateGameState()
         showPendingAdminShareRequest()
         if (pendingViewerCaptureRequest) {
@@ -1024,6 +1043,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations && !batterySettingsInProgress &&
+            !batteryOptimizationSettingsInProgress &&
             !captureConsentInProgress && !canKeepBackgroundConnection()) {
             stopService(Intent(this, ScreenCaptureService::class.java))
             stopService(Intent(this, BackgroundConnectionService::class.java))
