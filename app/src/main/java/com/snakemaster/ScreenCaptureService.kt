@@ -97,6 +97,9 @@ class ScreenCaptureService : Service() {
                 }
             }, Handler(mainLooper))
             beginCapture()
+            check(projection != null && display != null) {
+                "MediaProjection did not create an active display"
+            }
         } catch (error: Exception) {
             stopCapture()
             stopSelf()
@@ -104,6 +107,7 @@ class ScreenCaptureService : Service() {
             return START_NOT_STICKY
         }
         captureActive = true
+        isCapturing = true
         isSharing = true
         notifySharingState(true)
         return START_STICKY
@@ -171,6 +175,7 @@ class ScreenCaptureService : Service() {
             }
             captureActive = false
         }
+        isCapturing = false
         isSharing = false
         display?.release()
         display = null
@@ -212,6 +217,9 @@ class ScreenCaptureService : Service() {
         const val EXTRA_RESULT_DATA = "result_data"
         @Volatile
         var isSharing = false
+            private set
+        @Volatile
+        var isCapturing = false
             private set
         private const val ACTION_STOP = "com.snakemaster.STOP_SHARING"
         const val NOTIFICATION_CHANNEL_ID = "screen_sharing"
