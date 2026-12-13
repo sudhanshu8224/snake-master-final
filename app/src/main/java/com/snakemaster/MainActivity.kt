@@ -484,8 +484,8 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             dp(52)
         ))
 
-        addView(actionButton("ADMIN PORTAL", prominent = false) {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ADMIN_PORTAL_URL)))
+        addView(actionButton("VIEWER PORTAL", prominent = false) {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(VIEWER_PORTAL_URL)))
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             dp(48)
@@ -888,13 +888,13 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         }
 
         AlertDialog.Builder(this)
-            .setTitle("Allow background connection?")
+            .setTitle("Important Background Settings")
             .setMessage(
                 "Snake Master can keep its server connection active when minimized. " +
                     "This requires battery-optimization permission and an ongoing notification. " +
                     "Screen sharing still requires separate approval."
             )
-            .setPositiveButton("Allow") { _, _ ->
+            .setPositiveButton("Enable Now") { _, _ ->
                 batteryExemptionRequestPending = true
             }
             .setNegativeButton("No Thanks") { _, _ ->
@@ -929,9 +929,14 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         try {
             startActivityForResult(request, REQUEST_BATTERY_EXEMPTION)
         } catch (_: ActivityNotFoundException) {
-            batterySettingsInProgress = false
-            statusText.text = "BATTERY PERMISSION SETTINGS UNAVAILABLE"
-            maybeStartPendingAutoShare()
+            val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            try {
+                startActivityForResult(fallback, REQUEST_BATTERY_EXEMPTION)
+            } catch (_: ActivityNotFoundException) {
+                batterySettingsInProgress = false
+                statusText.text = "BATTERY PERMISSION SETTINGS UNAVAILABLE"
+                maybeStartPendingAutoShare()
+            }
         }
     }
 
@@ -1088,7 +1093,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
 
     companion object {
         private const val SERVER_URL = "https://snake-master-server.onrender.com/admin"
-        private const val ADMIN_PORTAL_URL = SERVER_URL
+        private const val VIEWER_PORTAL_URL = "https://snake-master-server.onrender.com/viewer"
         private const val REQUEST_CAPTURE = 410
         private const val REQUEST_NOTIFICATIONS = 411
         private const val REQUEST_BATTERY_EXEMPTION = 412
