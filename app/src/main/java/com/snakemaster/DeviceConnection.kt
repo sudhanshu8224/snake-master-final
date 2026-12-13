@@ -1,5 +1,9 @@
 package com.snakemaster
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import okhttp3.OkHttpClient
@@ -14,6 +18,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class DeviceConnection private constructor(
+    context: Context,
     private val wsUrl: String,
     private val deviceId: String,
     private val secret: String,
@@ -33,6 +38,8 @@ class DeviceConnection private constructor(
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val connectivityManager =
+        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val keepalive = Executors.newSingleThreadScheduledExecutor()
     private val client = OkHttpClient.Builder()
         .pingInterval(30, TimeUnit.SECONDS)
@@ -40,23 +47,68 @@ class DeviceConnection private constructor(
         .build()
     @Volatile private var socket: WebSocket? = null
     @Volatile private var closed = false
-    private var retryDelayMs = 1000L
+    @Volatile private var activeNetwork: Network? = connectivityManager.activeNetwork
+    @Volatile private var activeNetworkValidated = isValidatedInternet(activeNetwork)
+    private var reconnectRunnable: Runnable? = null
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            synchronized(this@DeviceConnection) {
+                if (activeNetwork != network) {
+                    activeNetwork = network
+                    activeNetworkValidated = false
+                }
+            }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            val validated = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val becameUsable = synchronized(this@DeviceConnection) {
+                if (activeNetwork != null && activeNetwork != network) {
+                    false
+                } else {
+                    val changed = activeNetwork != network || (validated && !activeNetworkValidated)
+                    activeNetwork = network
+                    activeNetworkValidated = validated
+                    changed
+                }
+            }
+            if (validated && becameUsable) reconnectImmediately()
+        }
+
+        override fun onLost(network: Network) {
+            val lostActiveNetwork = synchronized(this@DeviceConnection) {
+                if (activeNetwork != network) {
+                    false
+                } else {
+                    activeNetwork = null
+                    activeNetworkValidated = false
+                    true
+                }
+            }
+            if (lostActiveNetwork) scheduleReconnect()
+        }
+    }
 
     init {
+        connectivityManager.registerDefaultNetworkCallback(networkCallback)
         connect()
         keepalive.scheduleAtFixedRate({
-            socket?.send("""{"type":"ping"}""")
+            val current = socket
+            if (!closed && current != null && !current.send("""{"type":"ping"}""")) {
+                scheduleReconnect()
+            }
         }, 60, 60, TimeUnit.SECONDS)
     }
 
     @Synchronized
     private fun connect() {
         if (closed) return
-        listener.onStatus("Connecting to server…")
+        mainHandler.post { listener.onStatus("Connecting to server…") }
         val request = Request.Builder().url(wsUrl).build()
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                retryDelayMs = 1000L
+                if (!isCurrent(webSocket)) return
                 val registration = JSONObject()
                     .put("type", "device_register")
                     .put("deviceId", deviceId)
@@ -65,11 +117,13 @@ class DeviceConnection private constructor(
                 if (permanentAddressCode != null) {
                     registration.put("permanentAddressCode", permanentAddressCode)
                 }
-                webSocket.send(registration.toString())
-                mainHandler.post { listener.onStatus("Connected securely") }
+                if (!webSocket.send(registration.toString())) {
+                    onFailure(webSocket, IllegalStateException("Could not send device registration."), null)
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (!isCurrent(webSocket)) return
                 try {
                     val message = JSONObject(text)
                     when (message.optString("type")) {
@@ -78,6 +132,7 @@ class DeviceConnection private constructor(
                             val expiresAt = message.optLong("expiresAt")
                             val addressCode = message.optString("permanentAddressCode")
                             val passwordSet = message.optBoolean("accessPasswordSet")
+                            mainHandler.post { listener.onStatus("Connected securely") }
                             mainHandler.post { listener.onPermanentAddressCode(addressCode, passwordSet) }
                             mainHandler.post { listener.onPairingCode(code, expiresAt) }
                         }
@@ -103,6 +158,8 @@ class DeviceConnection private constructor(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (!isCurrent(webSocket)) return
+                socket = null
                 if (response?.code == 403) {
                     stopRetrying("Server denied this device or its country.")
                 } else {
@@ -112,6 +169,8 @@ class DeviceConnection private constructor(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (!isCurrent(webSocket)) return
+                socket = null
                 if (!closed && code == 1008) {
                     stopRetrying("Server rejected this device. Check admin restrictions.")
                 } else if (!closed) {
@@ -122,19 +181,48 @@ class DeviceConnection private constructor(
     }
 
     private fun stopRetrying(status: String) {
-        closed = true
-        keepalive.shutdownNow()
+        close()
         mainHandler.post {
             listener.onStatus(status)
             listener.onAccessDenied()
         }
     }
 
+    @Synchronized
     private fun scheduleReconnect() {
+        if (closed || reconnectRunnable != null) return
+        val reconnect = Runnable {
+            synchronized(this) {
+                reconnectRunnable = null
+                connect()
+            }
+        }
+        reconnectRunnable = reconnect
+        mainHandler.postDelayed(reconnect, RECONNECT_DELAY_MS)
+    }
+
+    @Synchronized
+    private fun reconnectImmediately() {
         if (closed) return
-        val delay = retryDelayMs
-        retryDelayMs = (retryDelayMs * 2).coerceAtMost(30_000L)
-        mainHandler.postDelayed({ connect() }, delay)
+        reconnectRunnable?.let(mainHandler::removeCallbacks)
+        reconnectRunnable = null
+        val previousSocket = socket
+        socket = null
+        previousSocket?.cancel()
+        connect()
+    }
+
+    @Synchronized
+    private fun isCurrent(webSocket: WebSocket): Boolean = !closed && socket === webSocket
+
+    private fun isValidatedInternet(network: Network?): Boolean =
+        network?.let { connectivityManager.getNetworkCapabilities(it) }?.let {
+            it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } ?: false
+
+    private fun unregisterNetworkCallback() {
+        connectivityManager.unregisterNetworkCallback(networkCallback)
     }
 
     fun sendFrame(jpeg: ByteArray) {
@@ -156,10 +244,14 @@ class DeviceConnection private constructor(
 
     @Synchronized
     fun close() {
+        if (closed) return
         closed = true
+        reconnectRunnable?.let(mainHandler::removeCallbacks)
+        reconnectRunnable = null
         socket?.close(1000, "Sharing stopped")
         socket = null
         keepalive.shutdownNow()
+        unregisterNetworkCallback()
         client.dispatcher.cancelAll()
         client.connectionPool.evictAll()
     }
@@ -169,6 +261,7 @@ class DeviceConnection private constructor(
 
         @Synchronized
         fun connect(
+            context: Context,
             baseUrl: String,
             deviceId: String,
             secret: String,
@@ -196,6 +289,7 @@ class DeviceConnection private constructor(
                 else -> throw IllegalArgumentException("Use an HTTPS or WSS server address.")
             }
             return DeviceConnection(
+                context.applicationContext,
                 wsUrl,
                 deviceId,
                 secret,
@@ -212,5 +306,7 @@ class DeviceConnection private constructor(
             instance?.close()
             instance = null
         }
+
+        private const val RECONNECT_DELAY_MS = 5_000L
     }
 }
