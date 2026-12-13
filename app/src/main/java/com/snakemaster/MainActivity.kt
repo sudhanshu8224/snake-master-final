@@ -573,6 +573,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             }
         }
         DeviceConnection.connect(
+            this,
             SERVER_URL,
             deviceId,
             secret,
@@ -983,12 +984,12 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     }
 
     private fun canKeepBackgroundConnection(): Boolean =
-        preferences().getBoolean(BackgroundConnectionService.KEY_BACKGROUND_ENABLED, false) &&
-            isIgnoringBatteryOptimizations() && hasNotificationPermission()
+        (preferences().getBoolean(BackgroundConnectionService.KEY_BACKGROUND_ENABLED, false) ||
+            ScreenCaptureService.isCapturing) && hasNotificationPermission()
 
     private fun startBackgroundConnectionService(): Boolean {
         if (!canKeepBackgroundConnection()) {
-            statusText.text = "ALLOW NOTIFICATIONS AND BATTERY ACCESS FOR BACKGROUND MODE"
+            statusText.text = "ENABLE NOTIFICATIONS AND BACKGROUND CONNECTION"
             return false
         }
         ContextCompat.startForegroundService(
@@ -1017,13 +1018,9 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             if (backgroundServiceRequested) connectionStarted = true
             if (!connectionStarted) connectDevice(forceForeground = true)
         } else {
-            val backgroundWasEnabled =
-                preferences().getBoolean(BackgroundConnectionService.KEY_BACKGROUND_ENABLED, false)
-            val batteryPermissionRevoked =
-                backgroundWasEnabled && !isIgnoringBatteryOptimizations()
             val activeServiceCannotNotify =
                 backgroundServiceRequested && !hasNotificationPermission()
-            if (batteryPermissionRevoked || activeServiceCannotNotify) {
+            if (activeServiceCannotNotify) {
                 preferences().edit()
                     .putBoolean(BackgroundConnectionService.KEY_BACKGROUND_ENABLED, false)
                     .apply()
