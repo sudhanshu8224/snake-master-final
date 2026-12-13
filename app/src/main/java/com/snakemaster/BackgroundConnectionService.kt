@@ -6,15 +6,40 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
 
 class BackgroundConnectionService : Service(), DeviceConnection.Listener {
+    private val captureStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val backgroundEnabled = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+                .getBoolean(KEY_BACKGROUND_ENABLED, false)
+            if (!intent.getBooleanExtra(ScreenCaptureService.EXTRA_SHARING, false) && !backgroundEnabled) {
+                stopBackgroundConnection(disableBackground = false)
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        ContextCompat.registerReceiver(
+            this,
+            captureStateReceiver,
+            IntentFilter(ScreenCaptureService.ACTION_SHARING_STATE),
+            RECEIVER_NOT_EXPORTED
+        )
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopBackgroundConnection(disableBackground = true)
@@ -22,9 +47,7 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
         }
 
         val preferences = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
-        val powerManager = getSystemService(POWER_SERVICE) as android.os.PowerManager
-        if (!preferences.getBoolean(KEY_BACKGROUND_ENABLED, false) ||
-            !powerManager.isIgnoringBatteryOptimizations(packageName) ||
+        if ((!preferences.getBoolean(KEY_BACKGROUND_ENABLED, false) && !ScreenCaptureService.isCapturing) ||
             (Build.VERSION.SDK_INT >= 33 &&
                 checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)) {
             stopBackgroundConnection(disableBackground = false)
@@ -53,6 +76,7 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
         }
         val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".take(64)
         DeviceConnection.connect(
+            this,
             SERVER_URL,
             deviceId,
             secret,
@@ -226,6 +250,11 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        unregisterReceiver(captureStateReceiver)
+        super.onDestroy()
+    }
 
     companion object {
         const val ACTION_STATUS = "com.snakemaster.BACKGROUND_STATUS"
