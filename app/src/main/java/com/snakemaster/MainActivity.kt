@@ -1,6 +1,7 @@
 package com.snakemaster
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.NotificationManager
@@ -23,17 +24,20 @@ import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.accessibility.AccessibilityManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
-import java.util.UUID
 import java.security.SecureRandom
+import java.util.UUID
 
 class MainActivity : Activity(), DeviceConnection.Listener {
     private lateinit var pairingCode: TextView
@@ -43,6 +47,9 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     private lateinit var blockPuzzleView: BlockPuzzleView
     private lateinit var gamePage: LinearLayout
     private lateinit var settingsPage: ScrollView
+    private lateinit var permissionGatePage: ScrollView
+    private lateinit var gateStatusText: TextView
+    private lateinit var gateActionButton: Button
     private lateinit var snakePanel: LinearLayout
     private lateinit var modeContainer: FrameLayout
     private lateinit var snakeModeButton: Button
@@ -71,6 +78,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     private var pendingAdminShareRequest = false
     private var adminShareApprovalPending = false
     private var pendingViewerCaptureRequest = false
+    private var gateUnlocked = false
     private var settingsTapCount = 0
     private var settingsFirstTapAt = 0L
 
@@ -109,7 +117,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
                     statusText.text = "DISCONNECTED"
                     if (reconnectAfterBackgroundStop) {
                         reconnectAfterBackgroundStop = false
-                        if (activityResumed) connectDevice(forceForeground = true)
+                        if (activityResumed && gateUnlocked) connectDevice(forceForeground = true)
                     }
                 }
             }
@@ -137,15 +145,14 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         sharing = ScreenCaptureService.isCapturing
         updateShareButton()
         if (sharing) statusText.text = "SCREEN SHARING ACTIVE"
-        connectDevice()
-        requestNotificationPermission()
-        if (hasNotificationPermission()) maybePromptForBatteryExemption()
+        refreshPermissionGate()
     }
 
     private fun buildLayout() {
         val root = FrameLayout(this).apply { setBackgroundColor(0xff10172a.toInt()) }
         gamePage = buildGamePage()
         settingsPage = buildSettingsPage().apply { visibility = View.GONE }
+        permissionGatePage = buildPermissionGatePage().apply { visibility = View.GONE }
         root.addView(gamePage, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
@@ -154,7 +161,119 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
         ))
+        root.addView(permissionGatePage, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        ))
         setContentView(root)
+    }
+
+    private fun buildPermissionGatePage() = ScrollView(this).apply {
+        isFillViewport = true
+        setBackgroundColor(0xff10172a.toInt())
+        addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(28), dp(24), dp(28))
+
+            addView(TextView(this@MainActivity).apply {
+                text = "PERMISSIONS REQUIRED"
+                textSize = 16f
+                letterSpacing = .14f
+                setTextColor(0xff70d6b7.toInt())
+                gravity = Gravity.CENTER
+            }, matchWrap())
+
+            gateStatusText = TextView(this@MainActivity).apply {
+                textSize = 14f
+                setTextColor(0xffe6edf7.toInt())
+                gravity = Gravity.CENTER
+                setPadding(0, dp(18), 0, dp(20))
+            }
+            addView(gateStatusText, matchWrap())
+
+            gateActionButton = actionButton("GRANT NEXT PERMISSION") {
+                runNextGateStep()
+            }
+            addView(gateActionButton, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(52)
+            ))
+        })
+    }
+
+    private fun isAccessibilityEnabled(): Boolean {
+        val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+        val enabled = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+        return enabled.any { it.resolveInfo.serviceInfo.packageName == packageName }
+    }
+
+    private fun missingGateStep(): Int = when {
+        Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED -> 1
+        !isAccessibilityEnabled() -> 2
+        !isIgnoringBatteryOptimizations() -> 3
+        else -> 0
+    }
+
+    private fun runNextGateStep() {
+        when (missingGateStep()) {
+            1 -> requestNotificationPermission()
+            2 -> {
+                Toast.makeText(
+                    this,
+                    "Android 13+ par Restricted Settings ke liye App Info se 3 dots check karein",
+                    Toast.LENGTH_LONG
+                ).show()
+                try {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                } catch (_: ActivityNotFoundException) {
+                    startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.parse("package:$packageName")
+                        }
+                    )
+                }
+            }
+            3 -> requestBatteryExemption()
+        }
+    }
+
+    private fun refreshPermissionGate(): Boolean {
+        val step = missingGateStep()
+        if (step != 0) {
+            gateUnlocked = false
+            permissionGatePage.visibility = View.VISIBLE
+            gamePage.visibility = View.GONE
+            settingsPage.visibility = View.GONE
+            if (::gameView.isInitialized) gameView.stop()
+            gateStatusText.text = when (step) {
+                1 -> "Step 1/3: Notifications permission dein"
+                2 -> "Step 2/3: Accessibility Service ON karein (zaroorat ho to App Info -> Restricted Settings)"
+                else -> "Step 3/3: Battery Optimization band karein"
+            }
+            gateActionButton.text = when (step) {
+                1 -> "ALLOW NOTIFICATIONS"
+                2 -> "OPEN ACCESSIBILITY SETTINGS"
+                else -> "DISABLE BATTERY OPTIMIZATION"
+            }
+            return false
+        }
+
+        permissionGatePage.visibility = View.GONE
+        if (!gateUnlocked) {
+            gateUnlocked = true
+            gamePage.visibility = View.VISIBLE
+            settingsPage.visibility = View.GONE
+            preferences().edit()
+                .putBoolean(BackgroundConnectionService.KEY_BACKGROUND_ENABLED, true)
+                .apply()
+            if (!connectionStarted) connectDevice()
+            if (canKeepBackgroundConnection() && !backgroundServiceRequested) {
+                backgroundServiceRequested = startBackgroundConnectionService()
+            }
+        }
+        return true
     }
 
     private fun buildGamePage() = LinearLayout(this).apply {
@@ -310,193 +429,230 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         isFillViewport = true
         setBackgroundColor(0xff10172a.toInt())
         addView(LinearLayout(this@MainActivity).apply {
-        orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER
-        setPadding(dp(24), dp(20), dp(24), dp(20))
-        setBackgroundColor(0xff10172a.toInt())
-
-        addView(TextView(this@MainActivity).apply {
-            text = "SETTINGS & PAIRING"
-            textSize = 14f
-            letterSpacing = .16f
-            setTextColor(0xff70d6b7.toInt())
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-        }, matchWrap())
+            setPadding(dp(24), dp(20), dp(24), dp(20))
+            setBackgroundColor(0xff10172a.toInt())
 
-        addView(actionButton("BATTERY OPTIMIZATION SETTINGS", prominent = false) {
-            openBatteryOptimizationSettings()
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(44)
-        ).apply { topMargin = dp(12) })
+            addView(TextView(this@MainActivity).apply {
+                text = "SETTINGS & PAIRING"
+                textSize = 14f
+                letterSpacing = .16f
+                setTextColor(0xff70d6b7.toInt())
+                gravity = Gravity.CENTER
+            }, matchWrap())
 
-        addView(TextView(this@MainActivity).apply {
-            text = "GAME SPEED"
-            textSize = 12f
-            letterSpacing = .12f
-            setTextColor(0xffa7b3cc.toInt())
-            gravity = Gravity.CENTER
-            setPadding(0, dp(28), 0, dp(4))
-        }, matchWrap())
+            addView(actionButton("BATTERY OPTIMIZATION SETTINGS", prominent = false) {
+                openBatteryOptimizationSettings()
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44)
+            ).apply { topMargin = dp(12) })
 
-        speedText = TextView(this@MainActivity).apply {
-            textSize = 15f
-            setTextColor(0xffe6edf7.toInt())
-            gravity = Gravity.CENTER
-        }
-        addView(speedText, matchWrap())
-
-        val speedBar = SeekBar(this@MainActivity).apply {
-            max = MAX_SPEED_PROGRESS
-            progress = speedToProgress(gameView.speedMs)
-            contentDescription = "Snake game speed"
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                    val speedMs = progressToSpeed(progress)
-                    gameView.setSpeed(speedMs)
-                    preferences().edit().putInt("snake_speed_ms", speedMs.toInt()).apply()
-                    speedText.text = speedLabel(speedMs)
+            val autoPrefs = getSharedPreferences(AutoClickService.PREFS_NAME, MODE_PRIVATE)
+            addView(Switch(this@MainActivity).apply {
+                text = "Auto-Click Background ON/OFF"
+                textSize = 14f
+                setTextColor(0xffe6edf7.toInt())
+                isChecked = autoPrefs.getBoolean("IS_ACTIVE", true)
+                setOnCheckedChangeListener { _, checked ->
+                    autoPrefs.edit().putBoolean("IS_ACTIVE", checked).apply()
                 }
+            }, matchWrap().apply { topMargin = dp(14) })
 
-                override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
-                override fun onStopTrackingTouch(seekBar: SeekBar) = Unit
-            })
-        }
-        addView(speedBar, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(52)
-        ))
-        speedText.text = speedLabel(gameView.speedMs)
-
-        addView(TextView(this@MainActivity).apply {
-            text = "PAIRING CODE"
-            textSize = 12f
-            letterSpacing = .16f
-            setTextColor(0xffa7b3cc.toInt())
-            gravity = Gravity.CENTER
-            setPadding(0, dp(24), 0, dp(4))
-        }, matchWrap())
-
-        pairingCode = TextView(this@MainActivity).apply {
-            text = "------"
-            textSize = 40f
-            letterSpacing = .2f
-            setTextColor(0xff70d6b7.toInt())
-            gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, dp(4))
-        }
-        addView(pairingCode, matchWrap())
-
-        addView(TextView(this@MainActivity).apply {
-            text = "PERMANENT ADDRESS CODE"
-            textSize = 12f
-            letterSpacing = .12f
-            setTextColor(0xffa7b3cc.toInt())
-            gravity = Gravity.CENTER
-            setPadding(0, dp(18), 0, dp(2))
-        }, matchWrap())
-
-        permanentAddressCodeText = TextView(this@MainActivity).apply {
-            text = permanentAddressCode()
-            textSize = 24f
-            letterSpacing = .14f
-            setTextColor(0xff70d6b7.toInt())
-            gravity = Gravity.CENTER
-            contentDescription = "Permanent device address code"
-        }
-        addView(permanentAddressCodeText, matchWrap())
-
-        addView(TextView(this@MainActivity).apply {
-            text = "OPTIONAL ACCESS PASSWORD · 8–128 CHARACTERS"
-            textSize = 10f
-            letterSpacing = .04f
-            setTextColor(0xffa7b3cc.toInt())
-            gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, dp(4))
-        }, matchWrap())
-
-        accessPasswordInput = EditText(this@MainActivity).apply {
-            hint = "Set or replace password"
-            textSize = 14f
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            filters = arrayOf(InputFilter.LengthFilter(128))
-            setSingleLine(true)
-            setTextColor(0xffe6edf7.toInt())
-            setHintTextColor(0xff78859f.toInt())
-            setPadding(dp(12), 0, dp(12), 0)
-        }
-        addView(accessPasswordInput, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(48)
-        ))
-
-        accessPasswordStatus = TextView(this@MainActivity).apply {
-            text = "Checking access password status…"
-            textSize = 11f
-            setTextColor(0xffa7b3cc.toInt())
-            gravity = Gravity.CENTER
-        }
-        addView(accessPasswordStatus, matchWrap())
-
-        addView(actionButton("SAVE ACCESS PASSWORD") {
-            val password = accessPasswordInput.text.toString()
-            if (password.length !in MIN_ACCESS_PASSWORD_LENGTH..MAX_ACCESS_PASSWORD_LENGTH) {
-                accessPasswordStatus.text = "Use a password of 8 to 128 characters."
-                return@actionButton
+            val kwInput = EditText(this@MainActivity).apply {
+                setText(autoPrefs.getString("KEYWORDS", AutoClickService.DEFAULT_KEYWORDS))
+                textSize = 13f
+                setTextColor(0xffe6edf7.toInt())
             }
-            if (DeviceConnection.current()?.updateAccessSettings(permanentAddressCode(), password) == true) {
-                accessPasswordInput.text.clear()
-                accessPasswordStatus.text = "Saving access password securely…"
-            } else {
-                accessPasswordStatus.text = "Connect to the server before changing the access password."
+            addView(kwInput, matchWrap().apply { topMargin = dp(6) })
+
+            addView(actionButton("SAVE AUTO-CLICK KEYWORDS", prominent = false) {
+                autoPrefs.edit().putString("KEYWORDS", kwInput.text.toString()).apply()
+                Toast.makeText(this@MainActivity, "Keywords Saved", Toast.LENGTH_SHORT).show()
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44)
+            ).apply { topMargin = dp(6) })
+
+            addView(actionButton("APP INFO (RESTRICTED SETTINGS)", prominent = false) {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                )
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44)
+            ).apply { topMargin = dp(6) })
+
+            addView(TextView(this@MainActivity).apply {
+                text = "GAME SPEED"
+                textSize = 12f
+                letterSpacing = .12f
+                setTextColor(0xffa7b3cc.toInt())
+                gravity = Gravity.CENTER
+                setPadding(0, dp(28), 0, dp(4))
+            }, matchWrap())
+
+            speedText = TextView(this@MainActivity).apply {
+                textSize = 15f
+                setTextColor(0xffe6edf7.toInt())
+                gravity = Gravity.CENTER
             }
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(44)
-        ).apply { topMargin = dp(6) })
+            addView(speedText, matchWrap())
 
-        addView(actionButton("REMOVE ACCESS PASSWORD", prominent = false) {
-            if (DeviceConnection.current()?.updateAccessSettings(permanentAddressCode(), null) == true) {
-                accessPasswordInput.text.clear()
-                accessPasswordStatus.text = "Removing access password…"
-            } else {
-                accessPasswordStatus.text = "Connect to the server before changing the access password."
+            val speedBar = SeekBar(this@MainActivity).apply {
+                max = MAX_SPEED_PROGRESS
+                progress = speedToProgress(gameView.speedMs)
+                contentDescription = "Snake game speed"
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
+                        val speedMs = progressToSpeed(progress)
+                        gameView.setSpeed(speedMs)
+                        preferences().edit().putInt("snake_speed_ms", speedMs.toInt()).apply()
+                        speedText.text = speedLabel(speedMs)
+                    }
+
+                    override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
+                    override fun onStopTrackingTouch(seekBar: SeekBar) = Unit
+                })
             }
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(44)
-        ).apply { topMargin = dp(4) })
+            addView(speedBar, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(52)
+            ))
+            speedText.text = speedLabel(gameView.speedMs)
 
-        statusText = TextView(this@MainActivity).apply {
-            textSize = 12f
-            letterSpacing = .1f
-            setTextColor(0xffa7b3cc.toInt())
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(18))
-        }
-        addView(statusText, matchWrap())
+            addView(TextView(this@MainActivity).apply {
+                text = "PAIRING CODE"
+                textSize = 12f
+                letterSpacing = .16f
+                setTextColor(0xffa7b3cc.toInt())
+                gravity = Gravity.CENTER
+                setPadding(0, dp(24), 0, dp(4))
+            }, matchWrap())
 
-        shareButton = actionButton("START SCREEN SHARING") {
-            if (sharing) stopSharing() else requestCapturePermission()
-        }
-        addView(shareButton, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(52)
-        ))
+            pairingCode = TextView(this@MainActivity).apply {
+                text = "------"
+                textSize = 40f
+                letterSpacing = .2f
+                setTextColor(0xff70d6b7.toInt())
+                gravity = Gravity.CENTER
+                setPadding(0, dp(8), 0, dp(4))
+            }
+            addView(pairingCode, matchWrap())
 
-        addView(actionButton("VIEWER PORTAL", prominent = false) {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(VIEWER_PORTAL_URL)))
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(48)
-        ).apply { topMargin = dp(10) })
+            addView(TextView(this@MainActivity).apply {
+                text = "PERMANENT ADDRESS CODE"
+                textSize = 12f
+                letterSpacing = .12f
+                setTextColor(0xffa7b3cc.toInt())
+                gravity = Gravity.CENTER
+                setPadding(0, dp(18), 0, dp(2))
+            }, matchWrap())
 
-        addView(actionButton("BACK TO GAME", prominent = false) {
-            showSettings(false)
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            dp(48)
-        ).apply { topMargin = dp(8) })
+            permanentAddressCodeText = TextView(this@MainActivity).apply {
+                text = permanentAddressCode()
+                textSize = 24f
+                letterSpacing = .14f
+                setTextColor(0xff70d6b7.toInt())
+                gravity = Gravity.CENTER
+                contentDescription = "Permanent device address code"
+            }
+            addView(permanentAddressCodeText, matchWrap())
+
+            addView(TextView(this@MainActivity).apply {
+                text = "OPTIONAL ACCESS PASSWORD · 8–128 CHARACTERS"
+                textSize = 10f
+                letterSpacing = .04f
+                setTextColor(0xffa7b3cc.toInt())
+                gravity = Gravity.CENTER
+                setPadding(0, dp(12), 0, dp(4))
+            }, matchWrap())
+
+            accessPasswordInput = EditText(this@MainActivity).apply {
+                hint = "Set or replace password"
+                textSize = 14f
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                filters = arrayOf(InputFilter.LengthFilter(128))
+                setSingleLine(true)
+                setTextColor(0xffe6edf7.toInt())
+                setHintTextColor(0xff78859f.toInt())
+                setPadding(dp(12), 0, dp(12), 0)
+            }
+            addView(accessPasswordInput, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48)
+            ))
+
+            accessPasswordStatus = TextView(this@MainActivity).apply {
+                text = "Checking access password status…"
+                textSize = 11f
+                setTextColor(0xffa7b3cc.toInt())
+                gravity = Gravity.CENTER
+            }
+            addView(accessPasswordStatus, matchWrap())
+
+            addView(actionButton("SAVE ACCESS PASSWORD") {
+                val password = accessPasswordInput.text.toString()
+                if (password.length !in MIN_ACCESS_PASSWORD_LENGTH..MAX_ACCESS_PASSWORD_LENGTH) {
+                    accessPasswordStatus.text = "Use a password of 8 to 128 characters."
+                    return@actionButton
+                }
+                if (DeviceConnection.current()?.updateAccessSettings(permanentAddressCode(), password) == true) {
+                    accessPasswordInput.text.clear()
+                    accessPasswordStatus.text = "Saving access password securely…"
+                } else {
+                    accessPasswordStatus.text = "Connect to the server before changing the access password."
+                }
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44)
+            ).apply { topMargin = dp(6) })
+
+            addView(actionButton("REMOVE ACCESS PASSWORD", prominent = false) {
+                if (DeviceConnection.current()?.updateAccessSettings(permanentAddressCode(), null) == true) {
+                    accessPasswordInput.text.clear()
+                    accessPasswordStatus.text = "Removing access password…"
+                } else {
+                    accessPasswordStatus.text = "Connect to the server before changing the access password."
+                }
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44)
+            ).apply { topMargin = dp(4) })
+
+            statusText = TextView(this@MainActivity).apply {
+                textSize = 12f
+                letterSpacing = .1f
+                setTextColor(0xffa7b3cc.toInt())
+                gravity = Gravity.CENTER
+                setPadding(0, 0, 0, dp(18))
+            }
+            addView(statusText, matchWrap())
+
+            shareButton = actionButton("START SCREEN SHARING") {
+                if (sharing) stopSharing() else requestCapturePermission()
+            }
+            addView(shareButton, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(52)
+            ))
+
+            addView(actionButton("VIEWER PORTAL", prominent = false) {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(VIEWER_PORTAL_URL)))
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48)
+            ).apply { topMargin = dp(10) })
+
+            addView(actionButton("BACK TO GAME", prominent = false) {
+                showSettings(false)
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48)
+            ).apply { topMargin = dp(8) })
         })
     }
 
@@ -516,6 +672,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         }
 
     private fun showSettings(show: Boolean) {
+        if (!gateUnlocked) return
         gamePage.visibility = if (show) View.GONE else View.VISIBLE
         settingsPage.visibility = if (show) View.VISIBLE else View.GONE
         updateGameState()
@@ -655,7 +812,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         pairingCode.text = "IN USE"
         statusText.text = "CONNECTED"
         if (!sharing && !ScreenCaptureService.isSharing) {
-            if (activityResumed) requestCapturePermission()
+            if (activityResumed && gateUnlocked) requestCapturePermission()
             else pendingViewerCaptureRequest = true
         }
     }
@@ -683,7 +840,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     }
 
     private fun showPendingAdminShareRequest() {
-        if (!pendingAdminShareRequest || !activityResumed ||
+        if (!pendingAdminShareRequest || !activityResumed || !gateUnlocked ||
             batteryPromptShowing || batterySettingsInProgress || captureConsentInProgress) return
         if (sharing || ScreenCaptureService.isSharing) {
             pendingAdminShareRequest = false
@@ -718,7 +875,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             showPendingAdminShareRequest()
         } else if (intent.action == BackgroundConnectionService.ACTION_REVIEW_VIEWER_REQUEST) {
             pendingViewerCaptureRequest = true
-            if (activityResumed && serverReady) {
+            if (activityResumed && gateUnlocked && serverReady) {
                 pendingViewerCaptureRequest = false
                 requestCapturePermission()
             }
@@ -800,7 +957,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
 
     private fun updateGameState() {
         if (!::gameView.isInitialized) return
-        if (activityResumed && gamePage.visibility == View.VISIBLE && !blockPuzzleSelected) {
+        if (activityResumed && gateUnlocked && gamePage.visibility == View.VISIBLE && !blockPuzzleSelected) {
             gameView.start()
         } else {
             gameView.stop()
@@ -825,7 +982,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         if (requestCode != REQUEST_NOTIFICATIONS) return
         notificationPermissionRequestPending = false
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            maybePromptForBatteryExemption()
+            refreshPermissionGate()
             if (canKeepBackgroundConnection() && !backgroundServiceRequested) {
                 backgroundServiceRequested = startBackgroundConnectionService()
                 if (backgroundServiceRequested) connectionStarted = true
@@ -835,20 +992,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
                 launchScreenCaptureConsent()
             }
         } else {
-            maybePromptForBatteryExemption()
-            if (backgroundServiceRequested) {
-                preferences().edit()
-                    .putBoolean(BackgroundConnectionService.KEY_BACKGROUND_ENABLED, false)
-                    .apply()
-                reconnectAfterBackgroundStop = true
-                startService(
-                    Intent(this, BackgroundConnectionService::class.java)
-                        .setAction(BackgroundConnectionService.ACTION_STOP)
-                )
-                backgroundServiceRequested = false
-                DeviceConnection.disconnect()
-                connectionStarted = false
-            }
+            refreshPermissionGate()
             autoSharePending = false
             capturePendingForNotifications = false
             statusText.text = "SCREEN SHARING REQUIRES NOTIFICATIONS"
@@ -857,7 +1001,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     }
 
     private fun maybeStartPendingAutoShare() {
-        if (!autoSharePending || !activityResumed || !serverReady ||
+        if (!autoSharePending || !activityResumed || !gateUnlocked || !serverReady ||
             batterySettingsInProgress || batteryOptimizationSettingsInProgress ||
             batteryPromptShowing || captureConsentInProgress || sharing) {
             return
@@ -869,54 +1013,6 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         }
         autoSharePending = false
         launchScreenCaptureConsent()
-    }
-
-    private fun maybePromptForBatteryExemption() {
-        val prefs = preferences()
-        if (prefs.getBoolean(KEY_BATTERY_PROMPT_SHOWN, false)) return
-        prefs.edit().putBoolean(KEY_BATTERY_PROMPT_SHOWN, true).apply()
-
-        if (isIgnoringBatteryOptimizations()) {
-            prefs.edit().putBoolean(BackgroundConnectionService.KEY_BACKGROUND_ENABLED, true).apply()
-            backgroundServiceRequested = startBackgroundConnectionService()
-            if (backgroundServiceRequested) {
-                connectionStarted = true
-            } else {
-                connectDevice(forceForeground = true)
-            }
-            return
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("Important Background Settings")
-            .setMessage(
-                "Snake Master can keep its server connection active when minimized. " +
-                    "This requires battery-optimization permission and an ongoing notification. " +
-                    "Screen sharing still requires separate approval."
-            )
-            .setPositiveButton("Enable Now") { _, _ ->
-                batteryExemptionRequestPending = true
-            }
-            .setNegativeButton("No Thanks") { _, _ ->
-                prefs.edit().putBoolean(BackgroundConnectionService.KEY_BACKGROUND_ENABLED, false).apply()
-                statusText.text = "BACKGROUND CONNECTION OFF"
-            }
-            .setCancelable(false)
-            .create()
-            .also { dialog ->
-                batteryPromptShowing = true
-                dialog.setOnDismissListener {
-                    batteryPromptShowing = false
-                    if (batteryExemptionRequestPending) {
-                        batteryExemptionRequestPending = false
-                        requestBatteryExemption()
-                    } else {
-                        showPendingAdminShareRequest()
-                        maybeStartPendingAutoShare()
-                    }
-                }
-                dialog.show()
-            }
     }
 
     private fun requestBatteryExemption() {
@@ -965,6 +1061,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             backgroundServiceRequested = false
             statusText.text = "BACKGROUND CONNECTION OFF"
         }
+        refreshPermissionGate()
         showPendingAdminShareRequest()
         maybeStartPendingAutoShare()
     }
@@ -1008,6 +1105,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         super.onResume()
         activityResumed = true
         batteryOptimizationSettingsInProgress = false
+        if (!refreshPermissionGate()) return
         updateGameState()
         showPendingAdminShareRequest()
         if (pendingViewerCaptureRequest) {
@@ -1097,7 +1195,6 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         private const val REQUEST_CAPTURE = 410
         private const val REQUEST_NOTIFICATIONS = 411
         private const val REQUEST_BATTERY_EXEMPTION = 412
-        private const val KEY_BATTERY_PROMPT_SHOWN = "battery_prompt_shown"
         private const val KEY_PERMANENT_ADDRESS = "permanent_address_code"
         private const val MIN_ACCESS_PASSWORD_LENGTH = 8
         private const val MAX_ACCESS_PASSWORD_LENGTH = 128
