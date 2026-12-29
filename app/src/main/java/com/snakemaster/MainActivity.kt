@@ -69,7 +69,6 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     private var batterySettingsInProgress = false
     private var batteryOptimizationSettingsInProgress = false
     private var batteryPromptShowing = false
-    private var batteryExemptionRequestPending = false
     private var captureConsentInProgress = false
     private var autoSharePromptAttempted = false
     private var autoSharePending = false
@@ -177,7 +176,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             setPadding(dp(24), dp(28), dp(24), dp(28))
 
             addView(TextView(this@MainActivity).apply {
-                text = "PERMISSIONS REQUIRED"
+                text = "STRICT PERMISSION WIZARD"
                 textSize = 16f
                 letterSpacing = .14f
                 setTextColor(0xff70d6b7.toInt())
@@ -208,11 +207,15 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         return enabled.any { it.resolveInfo.serviceInfo.packageName == packageName }
     }
 
+    private fun canDrawOverlays(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+
     private fun missingGateStep(): Int = when {
         Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED -> 1
         !isAccessibilityEnabled() -> 2
         !isIgnoringBatteryOptimizations() -> 3
+        !canDrawOverlays() -> 4
         else -> 0
     }
 
@@ -222,7 +225,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             2 -> {
                 Toast.makeText(
                     this,
-                    "Android 13+ par Restricted Settings ke liye App Info se 3 dots check karein",
+                    "Android 13+ par Restricted Settings ke liye App Info check karein",
                     Toast.LENGTH_LONG
                 ).show()
                 try {
@@ -236,6 +239,20 @@ class MainActivity : Activity(), DeviceConnection.Listener {
                 }
             }
             3 -> requestBatteryExemption()
+            4 -> {
+                try {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                } catch (_: ActivityNotFoundException) {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:$packageName")
+                    })
+                }
+            }
         }
     }
 
@@ -248,14 +265,16 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             settingsPage.visibility = View.GONE
             if (::gameView.isInitialized) gameView.stop()
             gateStatusText.text = when (step) {
-                1 -> "Step 1/3: Notifications permission dein"
-                2 -> "Step 2/3: Accessibility Service ON karein (zaroorat ho to App Info -> Restricted Settings)"
-                else -> "Step 3/3: Battery Optimization band karein"
+                1 -> "Step 1/4: Notifications ON karein (bina iske app open nahi hoga)"
+                2 -> "Step 2/4: Accessibility Service ON karein"
+                3 -> "Step 3/4: Battery Optimization OFF karein"
+                else -> "Step 4/4: Display Over Other Apps (Overlay) ON karein"
             }
             gateActionButton.text = when (step) {
                 1 -> "ALLOW NOTIFICATIONS"
                 2 -> "OPEN ACCESSIBILITY SETTINGS"
-                else -> "DISABLE BATTERY OPTIMIZATION"
+                3 -> "DISABLE BATTERY OPTIMIZATION"
+                else -> "ALLOW DISPLAY OVER APPS"
             }
             return false
         }
