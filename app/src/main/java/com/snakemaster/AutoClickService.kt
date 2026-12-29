@@ -31,7 +31,6 @@ class AutoClickService : AccessibilityService() {
 
         if (allRoots.isEmpty()) return
 
-        // Android 14/15: "Share one app" -> "Entire screen"
         for (root in allRoots) {
             val singleAppNode = findNodeByKeywords(
                 root,
