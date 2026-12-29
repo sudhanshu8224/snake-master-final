@@ -1,11 +1,12 @@
 package com.snakemaster
 
+import android.Manifest
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -14,12 +15,17 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
 
 class BackgroundConnectionService : Service(), DeviceConnection.Listener {
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var stoppingExplicitly = false
+
     private val captureStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val backgroundEnabled = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
@@ -32,6 +38,7 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
 
     override fun onCreate() {
         super.onCreate()
+        acquireWakeLock()
         ContextCompat.registerReceiver(
             this,
             captureStateReceiver,
@@ -46,6 +53,7 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
             return START_NOT_STICKY
         }
 
+        stoppingExplicitly = false
         val preferences = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
         if ((!preferences.getBoolean(KEY_BACKGROUND_ENABLED, false) && !ScreenCaptureService.isCapturing) ||
             (Build.VERSION.SDK_INT >= 33 &&
@@ -85,6 +93,13 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
             preferences.getString(KEY_PERMANENT_ADDRESS, null)
         )
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        val preferences = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+        if (stoppingExplicitly || !preferences.getBoolean(KEY_BACKGROUND_ENABLED, false)) return
+        scheduleServiceRestart()
     }
 
     override fun onStatus(status: String) {
@@ -180,17 +195,71 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
     }
 
     private fun stopBackgroundConnection(disableBackground: Boolean) {
+        stoppingExplicitly = disableBackground
         if (disableBackground) {
             getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_BACKGROUND_ENABLED, false)
                 .apply()
+            cancelScheduledRestart()
         }
+        releaseWakeLock()
         stopService(Intent(this, ScreenCaptureService::class.java))
         DeviceConnection.disconnect()
         sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = pm.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "$packageName:BgConnWakeLock"
+        ).apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let {
+            if (it.isHeld) it.release()
+        }
+        wakeLock = null
+    }
+
+    private fun restartPendingIntent(): PendingIntent {
+        val restartIntent = Intent(applicationContext, BootReceiver::class.java).apply {
+            action = "com.snakemaster.RESTART_SERVICE"
+        }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return PendingIntent.getBroadcast(applicationContext, 419, restartIntent, flags)
+    }
+
+    private fun scheduleServiceRestart() {
+        val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val triggerAt = SystemClock.elapsedRealtime() + 2_000L
+        try {
+            alarmManager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, restartPendingIntent())
+        } catch (_: Exception) {
+            try {
+                ContextCompat.startForegroundService(
+                    applicationContext,
+                    Intent(applicationContext, BackgroundConnectionService::class.java)
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun cancelScheduledRestart() {
+        val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        try {
+            alarmManager.cancel(restartPendingIntent())
+        } catch (_: Exception) {
+        }
     }
 
     private fun sendStatus(status: String) {
@@ -252,6 +321,7 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        releaseWakeLock()
         unregisterReceiver(captureStateReceiver)
         super.onDestroy()
     }
