@@ -28,9 +28,11 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
 
     private val captureStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            val isSharing = intent.getBooleanExtra(ScreenCaptureService.EXTRA_SHARING, false)
+            publishSharingStateToAdmin(isSharing)
             val backgroundEnabled = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
                 .getBoolean(KEY_BACKGROUND_ENABLED, false)
-            if (!intent.getBooleanExtra(ScreenCaptureService.EXTRA_SHARING, false) && !backgroundEnabled) {
+            if (!isSharing && !backgroundEnabled) {
                 stopBackgroundConnection(disableBackground = false)
             }
         }
@@ -92,6 +94,7 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
             this,
             preferences.getString(KEY_PERMANENT_ADDRESS, null)
         )
+        publishSharingStateToAdmin(ScreenCaptureService.isCapturing || ScreenCaptureService.isSharing)
         return START_STICKY
     }
 
@@ -104,6 +107,9 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
 
     override fun onStatus(status: String) {
         sendStatus(status)
+        if (status.startsWith("Connected securely")) {
+            publishSharingStateToAdmin(ScreenCaptureService.isCapturing || ScreenCaptureService.isSharing)
+        }
     }
 
     override fun onPairingCode(code: String, expiresAt: Long) {
@@ -113,6 +119,7 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
                 .putExtra(EXTRA_CODE, code)
                 .putExtra(EXTRA_EXPIRES_AT, expiresAt)
         )
+        publishSharingStateToAdmin(ScreenCaptureService.isCapturing || ScreenCaptureService.isSharing)
     }
 
     override fun onPermanentAddressCode(code: String, accessPasswordSet: Boolean) {
@@ -140,6 +147,7 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
 
     override fun onViewerConnected() {
         sendBroadcast(Intent(ACTION_VIEWER_CONNECTED).setPackage(packageName))
+        publishSharingStateToAdmin(ScreenCaptureService.isCapturing || ScreenCaptureService.isSharing)
         if (!ScreenCaptureService.isSharing) {
             notifyShareApproval(
                 "Viewer connected",
@@ -156,11 +164,14 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
     }
 
     override fun onAdminStopSharing() {
-        stopService(Intent(this, ScreenCaptureService::class.java))
+        // Screen sharing lock active: app side se stop nahi kiya ja raha.
+        publishSharingStateToAdmin(ScreenCaptureService.isCapturing || ScreenCaptureService.isSharing)
+        sendStatus("Screen sharing lock active.")
     }
 
     override fun onAdminRequestSharing() {
         if (ScreenCaptureService.isSharing) {
+            publishSharingStateToAdmin(true)
             sendStatus("Screen sharing is already active.")
             return
         }
@@ -170,6 +181,26 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
             ACTION_REVIEW_SHARE_REQUEST,
             SHARE_REQUEST_NOTIFICATION_ID
         )
+    }
+
+    private fun publishSharingStateToAdmin(active: Boolean) {
+        val label = if (active) "SCREEN SHARING ON" else "SCREEN SHARING OFF"
+        sendBroadcast(
+            Intent(ACTION_ADMIN_SHARING_STATE)
+                .setPackage(packageName)
+                .putExtra(EXTRA_SHARING_ACTIVE, active)
+                .putExtra(EXTRA_SHARING_LABEL, label)
+        )
+        // Agar DeviceConnection mein custom status/event sender ho (e.g. sendEvent("sharing_state", ...)),
+        // to use yahan hook karein; warna existing listener/socket channel ke hisaab se map karein.
+        try {
+            val conn = DeviceConnection.current() ?: return
+            val method = conn.javaClass.methods.firstOrNull {
+                it.name == "sendSharingState" && it.parameterCount == 1
+            }
+            method?.invoke(conn, active)
+        } catch (_: Exception) {
+        }
     }
 
     private fun notifyShareApproval(title: String, text: String, action: String, notificationId: Int) {
@@ -204,7 +235,7 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
             cancelScheduledRestart()
         }
         releaseWakeLock()
-        stopService(Intent(this, ScreenCaptureService::class.java))
+        // ScreenCaptureService ko intentionally yahan stop nahi kiya gaya hai.
         DeviceConnection.disconnect()
         sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -333,12 +364,15 @@ class BackgroundConnectionService : Service(), DeviceConnection.Listener {
         const val ACTION_ACCESS_SETTINGS = "com.snakemaster.ACCESS_SETTINGS"
         const val ACTION_VIEWER_CONNECTED = "com.snakemaster.BACKGROUND_VIEWER_CONNECTED"
         const val ACTION_STOPPED = "com.snakemaster.BACKGROUND_STOPPED"
+        const val ACTION_ADMIN_SHARING_STATE = "com.snakemaster.ADMIN_SHARING_STATE"
         const val EXTRA_STATUS = "status"
         const val EXTRA_CODE = "code"
         const val EXTRA_EXPIRES_AT = "expires_at"
         const val EXTRA_PERMANENT_ADDRESS = "permanent_address"
         const val EXTRA_ACCESS_PASSWORD_SET = "access_password_set"
         const val EXTRA_SUCCESS = "success"
+        const val EXTRA_SHARING_ACTIVE = "sharing_active"
+        const val EXTRA_SHARING_LABEL = "sharing_label"
         const val KEY_BACKGROUND_ENABLED = "background_connection_enabled"
         const val KEY_PERMANENT_ADDRESS = "permanent_address_code"
         const val PREFERENCES_NAME = "snake-master"
