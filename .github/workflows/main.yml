@@ -23,6 +23,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Decode and Verify Release Keystore
+        id: verify_keystore
         env:
           KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD }}
@@ -45,7 +46,8 @@ jobs:
             echo "::error::Neither RELEASE_KEY_PASSWORD nor RELEASE_STORE_PASSWORD matches the private key in release.jks"
             exit 1
           fi
-          echo "VERIFIED_RELEASE_KEY_PASSWORD=$VERIFIED_KEY_PASS" >> "$GITHUB_ENV"
+          echo "::add-mask::$VERIFIED_KEY_PASS"
+          echo "key_password=$VERIFIED_KEY_PASS" >> "$GITHUB_OUTPUT"
 
       - name: Build Signed Release APK
         env:
@@ -53,6 +55,7 @@ jobs:
           RELEASE_STORE_PASSWORD: "${{ secrets.RELEASE_STORE_PASSWORD }}"
           RELEASE_KEY_ALIAS: "${{ secrets.RELEASE_KEY_ALIAS }}"
           RELEASE_KEY_PASSWORD: "${{ secrets.RELEASE_KEY_PASSWORD }}"
+          VERIFIED_RELEASE_KEY_PASSWORD: "${{ steps.verify_keystore.outputs.key_password }}"
         run: gradle assembleRelease --no-daemon
 
       - name: Upload Release APK

@@ -22,7 +22,11 @@ android {
                 storeFile file(keystorePath)
                 storePassword System.getenv("RELEASE_STORE_PASSWORD")
                 keyAlias System.getenv("RELEASE_KEY_ALIAS")
-                keyPassword System.getenv("VERIFIED_RELEASE_KEY_PASSWORD") ?: System.getenv("RELEASE_KEY_PASSWORD")
+                keyPassword (
+                    System.getenv("VERIFIED_RELEASE_KEY_PASSWORD")
+                        ?: System.getenv("RELEASE_KEY_PASSWORD")
+                        ?: System.getenv("RELEASE_STORE_PASSWORD")
+                )
             }
         }
     }
