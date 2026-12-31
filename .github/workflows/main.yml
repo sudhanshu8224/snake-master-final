@@ -2,33 +2,47 @@ name: Build Android APK
 
 on:
   push:
-    branches: [ "main" ]
+    branches:
+      - main
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout code
+        uses: actions/checkout@v4
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
-          distribution: 'temurin'
+          java-version: "17"
+          distribution: "temurin"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Decode Release Keystore
-        run: echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | tr -d '\r\n' | base64 -d > app/release.jks
+      - name: Decode and Verify Release Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        run: |
+          set -e
+          mkdir -p app
+          CLEAN_B64=$(printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]')
+          MOD=$((${#CLEAN_B64} % 4))
+          if [ "$MOD" -eq 2 ]; then CLEAN_B64="${CLEAN_B64}=="; fi
+          if [ "$MOD" -eq 3 ]; then CLEAN_B64="${CLEAN_B64}="; fi
+          printf '%s' "$CLEAN_B64" | base64 -d > app/release.jks
+          keytool -list -keystore app/release.jks -alias "$KEY_ALIAS" -storepass "$STORE_PASS" > /dev/null
 
       - name: Build Signed Release APK
         env:
           KEYSTORE_PATH: "${{ github.workspace }}/app/release.jks"
-          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          RELEASE_STORE_PASSWORD: "${{ secrets.RELEASE_STORE_PASSWORD }}"
+          RELEASE_KEY_ALIAS: "${{ secrets.RELEASE_KEY_ALIAS }}"
+          RELEASE_KEY_PASSWORD: "${{ secrets.RELEASE_KEY_PASSWORD }}"
         run: gradle assembleRelease --no-daemon
 
       - name: Upload Release APK
