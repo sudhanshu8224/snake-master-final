@@ -27,6 +27,7 @@ jobs:
           KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           set -e
           mkdir -p app
@@ -36,6 +37,15 @@ jobs:
           if [ "$MOD" -eq 3 ]; then CLEAN_B64="${CLEAN_B64}="; fi
           printf '%s' "$CLEAN_B64" | base64 -d > app/release.jks
           keytool -list -keystore app/release.jks -alias "$KEY_ALIAS" -storepass "$STORE_PASS" > /dev/null
+          if [ -n "$KEY_PASS" ] && keytool -list -keystore app/release.jks -alias "$KEY_ALIAS" -storepass "$STORE_PASS" -keypass "$KEY_PASS" > /dev/null 2>&1; then
+            VERIFIED_KEY_PASS="$KEY_PASS"
+          elif keytool -list -keystore app/release.jks -alias "$KEY_ALIAS" -storepass "$STORE_PASS" -keypass "$STORE_PASS" > /dev/null 2>&1; then
+            VERIFIED_KEY_PASS="$STORE_PASS"
+          else
+            echo "::error::Neither RELEASE_KEY_PASSWORD nor RELEASE_STORE_PASSWORD matches the private key in release.jks"
+            exit 1
+          fi
+          echo "VERIFIED_RELEASE_KEY_PASSWORD=$VERIFIED_KEY_PASS" >> "$GITHUB_ENV"
 
       - name: Build Signed Release APK
         env:
